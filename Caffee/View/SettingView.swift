@@ -13,12 +13,14 @@ struct SettingsRootView: View {
         .tabItem { Label("Kiểu gõ", systemImage: "keyboard") }
       AppsSettingsView()
         .tabItem { Label("Ứng dụng", systemImage: "square.grid.2x2") }
+      SmartSettingsView()
+        .tabItem { Label("Thông minh", systemImage: "sparkles") }
       AdvancedSettingsView()
         .tabItem { Label("Nâng cao", systemImage: "wrench.and.screwdriver") }
       AboutSettingsView()
         .tabItem { Label("Giới thiệu", systemImage: "info.circle") }
     }
-    .frame(width: 520)
+    .frame(width: 580)
   }
 }
 

@@ -35,6 +35,10 @@ extension Defaults.Keys {
   static let tonePlacement = Key<TonePlacement>("tone-placement", default: .firstVowel)
   static let spellingCheck = Key<Bool>("spelling-check", default: true)
   static let showModeHUD = Key<Bool>("show-mode-hud", default: false)
+  static let smartLearningMode = Key<SmartLearningMode>("smart-learning-mode", default: .off)
+  static let smartRetentionDays = Key<Int>("smart-retention-days", default: 365)
+  static let smartExcludedApps = Key<[String]>("smart-excluded-apps", default: [])
+  static let smartFixTelexToneOrder = Key<Bool>("smart-fix-telex-tone-order", default: true)
   /// Remembered Vietnamese on/off state per app (bundle identifier).
   static let appModes = Key<[String: Bool]>("app-modes", default: [:])
   /// Apps pinned to Vietnamese or English instead of remembering the last choice.

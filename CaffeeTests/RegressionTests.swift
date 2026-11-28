@@ -197,4 +197,17 @@ final class RegressionTests: EngineTestCase {
     XCTAssertEqual(typeOnScreen("ab1", method: .vni, config: unchecked), "ab1")
     XCTAssertEqual(typeOnScreen("abs", method: .telex, config: unchecked), "abs")
   }
+
+  /// Deleting out of a recovered typo back to a valid Vietnamese prefix re-engages Vietnamese
+  /// typing instead of staying stuck in raw mode (`lfa <<<af` -> `là`).
+  func testBackspaceOutOfRecoveredWordReengagesVietnameseOnValidPrefix() {
+    for (keys, expected) in [
+      ("lfa<<af", "là"),
+      ("lfa <<<af", "là"),
+      ("thfi<<if", "thì"),
+      ("cugn<<ngx", "cũng"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
+    }
+  }
 }

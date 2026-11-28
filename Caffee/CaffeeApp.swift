@@ -72,6 +72,14 @@ struct MainMenuView: View {
       Divider()
     }
 
+    if appState.smart.mode != .off && !appState.smart.suggestions.isEmpty {
+      Button("Có \(appState.smart.suggestions.count) gợi ý sửa lỗi mới…") {
+        openSettings()
+        NSApp.activate(ignoringOtherApps: true)
+      }
+      Divider()
+    }
+
     Toggle("Gõ tiếng Việt\(shortcutHint)", isOn: $appState.enabled)
 
     Divider()

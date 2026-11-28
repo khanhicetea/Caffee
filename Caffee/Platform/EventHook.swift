@@ -9,6 +9,7 @@ enum Log {
   static let app = Logger(subsystem: "com.khanhicetea.Caffee", category: "app")
   static let automation = Logger(subsystem: "com.khanhicetea.Caffee", category: "automation")
   static let accessibility = Logger(subsystem: "com.khanhicetea.Caffee", category: "accessibility")
+  static let smart = Logger(subsystem: "com.khanhicetea.Caffee", category: "smart")
 
   static let subsystem = "com.khanhicetea.Caffee"
 }

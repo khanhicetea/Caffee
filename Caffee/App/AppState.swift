@@ -42,6 +42,7 @@ final class AppState: ModeControlling {
   public var typingMethod: TypingMethods {
     didSet {
       inputProcessor.changeTypingMethod(newMethod: typingMethod)
+      smart.syncTypingMethod(typingMethod)
       Defaults[.typingMethod] = typingMethod
     }
   }
@@ -77,6 +78,7 @@ final class AppState: ModeControlling {
   let permission = PermissionMonitor()
   let inputProcessor: InputProcessor
   let eventHook: EventHook
+  let smart = SmartTypingService()
   let bundleId: String
 
   /// Called when the mode really changed (not for every re-application), e.g. to flash a HUD.
@@ -107,6 +109,9 @@ final class AppState: ModeControlling {
       replacementSender: poster,
       config: EngineConfig(
         allowForeignConsonants: zwjf, tonePlacement: placement, spellingCheck: spelling))
+    processor.smartHook = smart.controller
+    smart.syncEngineConfig(processor.wordBuffer.config)
+    smart.syncTypingMethod(method)
     inputProcessor = processor
     eventHook = EventHook(inputProcessor: processor, poster: poster)
   }
@@ -114,6 +119,7 @@ final class AppState: ModeControlling {
   /// Registers the global hotkey and starts following the frontmost app.
   func start() {
     guard activationObserver == nil else { return }
+    smart.start()
 
     KeyboardShortcuts.onKeyUp(for: .toggleInputMode) { [weak self] in
       MainActor.assumeIsolated {
@@ -136,7 +142,9 @@ final class AppState: ModeControlling {
   }
 
   private func applyEngineConfig() {
-    inputProcessor.changeEngineConfig(engineConfig)
+    let config = engineConfig
+    inputProcessor.changeEngineConfig(config)
+    smart.syncEngineConfig(config)
   }
 
   public func isNewAppVersion() -> Bool {

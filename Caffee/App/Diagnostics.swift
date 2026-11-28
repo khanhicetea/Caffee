@@ -22,6 +22,8 @@ enum Diagnostics {
       "Foreign consonants (z, w, j, f): \(appState.allowedZWJF)",
       "Tone placement: \(appState.tonePlacement.rawValue)",
       "Spelling check: \(appState.spellingCheck)",
+      "Smart learning mode: \(appState.smart.mode.rawValue)",
+      "Approved smart rules: \(appState.smart.rules.count)",
       "",
       "Accessibility trusted: \(appState.permission.isTrusted)",
       "Event tap: \(appState.tapStatus)",

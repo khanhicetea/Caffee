@@ -61,6 +61,14 @@
 		AE36B78E186DE14458C6B955 /* CompatibilityPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF124F815BC117FBCB9ADFD /* CompatibilityPolicyTests.swift */; };
 		B72B066963C961287BEB9609 /* AppStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AD444ABD7EB8578B3F685FC /* AppStateTests.swift */; };
 		BD213156AE173991765CED43 /* SecureInputInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD450FF086962C0F505A22F5 /* SecureInputInfo.swift */; };
+		CAFF50000000000000000011 /* SmartTypingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000010 /* SmartTypingModels.swift */; };
+		CAFF50000000000000000013 /* TypoClassifierAndPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000012 /* TypoClassifierAndPrivacy.swift */; };
+		CAFF50000000000000000015 /* CorrectionDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000014 /* CorrectionDetector.swift */; };
+		CAFF50000000000000000017 /* SmartRuleEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000016 /* SmartRuleEngine.swift */; };
+		CAFF50000000000000000019 /* SmartLearningStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000018 /* SmartLearningStore.swift */; };
+		CAFF5000000000000000001B /* SmartTypingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF5000000000000000001A /* SmartTypingService.swift */; };
+		CAFF5000000000000000001D /* SmartSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF5000000000000000001C /* SmartSettingsView.swift */; };
+		CAFF5000000000000000001F /* SmartTypingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF5000000000000000001E /* SmartTypingTests.swift */; };
 		D023296453981158443145D7 /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DDB48786C89C5DA9D5EBBF6 /* EngineTests.swift */; };
 		F741A4540DFF60DFF3DB9CA3 /* KeyEventPoster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F235886E0CCED2167E1FCFD /* KeyEventPoster.swift */; };
 		FE31F8B11BF8C1056B4EEE7C /* TelexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82422936B3F41B480AF9A79C /* TelexTests.swift */; };
@@ -139,6 +147,14 @@
 		B33B0C66D476F0F25F47EE3C /* ModeHUD.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ModeHUD.swift; sourceTree = "<group>"; };
 		B4D3B8909B67F56791EF7456 /* PermissionMonitor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionMonitor.swift; sourceTree = "<group>"; };
 		C74B56D183C1CE33DDBCC6C8 /* SecureInputHelpPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SecureInputHelpPanel.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000010 /* SmartTypingModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartTypingModels.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000012 /* TypoClassifierAndPrivacy.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TypoClassifierAndPrivacy.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000014 /* CorrectionDetector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CorrectionDetector.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000016 /* SmartRuleEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartRuleEngine.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000018 /* SmartLearningStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartLearningStore.swift; sourceTree = "<group>"; };
+		CAFF5000000000000000001A /* SmartTypingService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartTypingService.swift; sourceTree = "<group>"; };
+		CAFF5000000000000000001C /* SmartSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartSettingsView.swift; sourceTree = "<group>"; };
+		CAFF5000000000000000001E /* SmartTypingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartTypingTests.swift; sourceTree = "<group>"; };
 		D5E5B74BEE2412E11D6D867A /* RegressionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RegressionTests.swift; sourceTree = "<group>"; };
 		DD450FF086962C0F505A22F5 /* SecureInputInfo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SecureInputInfo.swift; sourceTree = "<group>"; };
 		E5862125285EF4E67002B2FE /* AdvancedSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AdvancedSettingsView.swift; sourceTree = "<group>"; };
@@ -220,6 +236,7 @@
 			isa = PBXGroup;
 			children = (
 				3F2E85CA2B9EDEC700A95282 /* App */,
+				CAFF50000000000000000001 /* Smart */,
 				3FAFBBC22B84E77A0032A55E /* View */,
 				3FAFBBBD2B84AB430032A55E /* KeyLayout */,
 				3FAFBBBA2B84AB220032A55E /* Platform */,
@@ -256,6 +273,7 @@
 				228AF73C0B460CBE4B604B5D /* EngineConfigTests.swift */,
 				A8B221D4B5586C76412A885A /* CorpusTests.swift */,
 				8AD444ABD7EB8578B3F685FC /* AppStateTests.swift */,
+				CAFF5000000000000000001E /* SmartTypingTests.swift */,
 			);
 			path = CaffeeTests;
 			sourceTree = "<group>";
@@ -317,9 +335,23 @@
 				B33B0C66D476F0F25F47EE3C /* ModeHUD.swift */,
 				C74B56D183C1CE33DDBCC6C8 /* SecureInputHelpPanel.swift */,
 				48C3A9DB65F226617CC1A88B /* AppsSettingsView.swift */,
+				CAFF5000000000000000001C /* SmartSettingsView.swift */,
 				E5862125285EF4E67002B2FE /* AdvancedSettingsView.swift */,
 			);
 			path = View;
+			sourceTree = "<group>";
+		};
+		CAFF50000000000000000001 /* Smart */ = {
+			isa = PBXGroup;
+			children = (
+				CAFF50000000000000000010 /* SmartTypingModels.swift */,
+				CAFF50000000000000000012 /* TypoClassifierAndPrivacy.swift */,
+				CAFF50000000000000000014 /* CorrectionDetector.swift */,
+				CAFF50000000000000000016 /* SmartRuleEngine.swift */,
+				CAFF50000000000000000018 /* SmartLearningStore.swift */,
+				CAFF5000000000000000001A /* SmartTypingService.swift */,
+			);
+			path = Smart;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -545,6 +577,13 @@
 				44BFC482F2368308D507D65B /* SecureInputHelpPanel.swift in Sources */,
 				7A2B8B136B6F972244AA96BF /* AppsSettingsView.swift in Sources */,
 				AB614FA5A0EE496F88A840D7 /* AdvancedSettingsView.swift in Sources */,
+				CAFF50000000000000000011 /* SmartTypingModels.swift in Sources */,
+				CAFF50000000000000000013 /* TypoClassifierAndPrivacy.swift in Sources */,
+				CAFF50000000000000000015 /* CorrectionDetector.swift in Sources */,
+				CAFF50000000000000000017 /* SmartRuleEngine.swift in Sources */,
+				CAFF50000000000000000019 /* SmartLearningStore.swift in Sources */,
+				CAFF5000000000000000001B /* SmartTypingService.swift in Sources */,
+				CAFF5000000000000000001D /* SmartSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -564,6 +603,7 @@
 				4471B10996EAC669E0A997DA /* EngineConfigTests.swift in Sources */,
 				75E6F2453B01BC70C847EB95 /* CorpusTests.swift in Sources */,
 				B72B066963C961287BEB9609 /* AppStateTests.swift in Sources */,
+				CAFF5000000000000000001F /* SmartTypingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -720,7 +760,7 @@
 				CODE_SIGN_ENTITLEMENTS = Caffee/Caffee.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 13200;
+				CURRENT_PROJECT_VERSION = 13301;
 				DEVELOPMENT_ASSET_PATHS = "\"Caffee/Preview Content\"";
 				DEVELOPMENT_TEAM = TFVP2N5B96;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -735,7 +775,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.32.0;
+				MARKETING_VERSION = 1.33.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.khanhicetea.Caffee.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -753,7 +793,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 13200;
+				CURRENT_PROJECT_VERSION = 13301;
 				DEVELOPMENT_ASSET_PATHS = "\"Caffee/Preview Content\"";
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = TFVP2N5B96;
@@ -769,7 +809,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.32.0;
+				MARKETING_VERSION = 1.33.1;
 				"MTL_ENABLE_DEBUG_INFO[sdk=macosx*]" = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.khanhicetea.Caffee;
 				PRODUCT_NAME = "$(TARGET_NAME)";
