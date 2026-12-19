@@ -55,8 +55,8 @@ enum TiengVietValidator {
     // oă - xoắn, loắt...
     "oă": ["c", "m", "n", "ng", "p", "t"],
 
-    // oe - hoen, khoét
-    "oe": ["n", "t"],
+    // oe - hoen, khoét, loẻng, xoẻng
+    "oe": ["n", "ng", "t"],
 
     // oo - boong, xoong, soóc ("n" là bước trung gian của "ng")
     "oo": ["c", "n", "ng"],
@@ -75,9 +75,9 @@ enum TiengVietValidator {
     "uyê": ["n", "t"],
     "uye": ["n", "t"],
 
-    // yê - yến, yêm...
-    "yê": ["m", "n", "p", "t"],
-    "ye": ["m", "n", "p", "t"],
+    // yê - yến, yêm, yểng...
+    "yê": ["m", "n", "ng", "p", "t"],
+    "ye": ["m", "n", "ng", "p", "t"],
 
     // Nguyên âm ghép KHÔNG có phụ âm cuối (tập rỗng)
     // Đây là các nhân âm tiết hoàn chỉnh
@@ -91,7 +91,6 @@ enum TiengVietValidator {
     "eu": [],
     "êu": [],
     "ia": [],
-    "io": [],
     "iu": [],
     "oi": [],
     "ôi": [],
@@ -108,12 +107,8 @@ enum TiengVietValidator {
     "ieu": [], "iêu": [], "yeu": [], "yêu": [],
     "oai": [], "oao": [], "oay": [], "oeo": [],
     "uay": [], "uây": [], "uoi": [], "uôi": [], "uou": [], "ươu": [], "uyu": [],
-  ]
-
-  /// Tổ hợp nguyên âm không tồn tại trong tiếng Việt
-  /// Các chuỗi này cần recovery ngay lập tức
-  static let InvalidVowelCombinations: Set<String> = [
-    "ae", "ea", "ey", "iy", "yi", "yo", "yu",
+    // yu chỉ xuất hiện sau "qu" (quỵu) và không nhận phụ âm cuối
+    "yu": [],
   ]
 
   /// Mọi nguyên âm có dấu mũ/móc/trăng xuất hiện trong âm tiết tiếng Việt, kể cả các bước trung
@@ -149,18 +144,18 @@ enum TiengVietValidator {
       return true
     }
 
-    // Trường hợp 2: Tổ hợp nguyên âm không hợp lệ
+    // Trường hợp 2: Phụ âm đầu không đi với nguyên âm ("q" luôn đi với "u"; "c" không đứng
+    // trước e, ê, i, y; "ng" không đứng trước e, ê, i; "gh", "ngh" chỉ đứng trước e, ê, i).
+    // Không kiểm tra "k" vì có địa danh như Bắc Kạn, Kon Tum.
     let nguyenAm = String(thanhPhan.nguyenAm).lowercased()
-    if InvalidVowelCombinations.contains(nguyenAm) {
-      return true
-    }
-
-    // Trường hợp 3: Phụ âm đầu không đi với nguyên âm ("q" luôn đi với "u"; "gh", "ngh" chỉ
-    // đứng trước e, ê, i). Không kiểm tra "k" vì có địa danh như Bắc Kạn, Kon Tum.
     if let dauNguyenAm = nguyenAm.first {
       switch String(thanhPhan.phuAmDau).lowercased() {
       case "q":
         return true
+      case "c":
+        if dauNguyenAm == "e" || dauNguyenAm == "i" || dauNguyenAm == "y" { return true }
+      case "ng":
+        if dauNguyenAm == "e" || dauNguyenAm == "i" { return true }
       case "gh", "ngh":
         if dauNguyenAm != "e" && dauNguyenAm != "i" { return true }
       default:

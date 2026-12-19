@@ -75,7 +75,7 @@ import Foundation
 /// │ nang     │   .    │ mạ      │ Thanh nặng           │
 /// └──────────┴────────┴─────────┴──────────────────────┘
 /// ```
-enum DauThanh {
+enum DauThanh: Sendable {
   case bang  // Thanh ngang (không dấu)
   case sac  // Thanh sắc (´)
   case huyen  // Thanh huyền (`)
@@ -97,7 +97,7 @@ enum DauThanh {
 /// │ muNgua   │   ˘    │ a→ă (trăng/ngựa)                │
 /// └──────────┴────────┴─────────────────────────────────┘
 /// ```
-enum DauMu {
+enum DauMu: Sendable {
   case khongMu  // Không có dấu phụ
   case muUp  // Mũ (^): â, ê, ô
   case muMoc  // Móc (˘): ư, ơ
@@ -119,7 +119,7 @@ enum DauMu {
 /// │ k, h        │ ô         │ n, g        │            │
 /// └─────────────┴───────────┴─────────────┴────────────┘
 /// ```
-struct ThanhPhanTieng {
+struct ThanhPhanTieng: Sendable {
   /// Phụ âm đầu: b, c, ch, d, đ, g, gh, gi, h, k, kh, l, m, n, ng, ngh, nh, p, ph, qu, r, s, t, th, tr, v, x
   var phuAmDau: [Character] = []
   /// Nguyên âm: a, ă, â, e, ê, i, o, ô, ơ, u, ư, y và các nguyên âm ghép
@@ -189,7 +189,7 @@ enum TiengViet {
   /// Nguyên âm ghép (mọi kiểu hoa/thường), sắp xếp theo độ dài giảm dần
   static let NguyenAmGhep: [String] = caseVariants(
     of: [
-      "ai", "ao", "au", "ay", "eo", "eu", "ia", "ie", "ieu", "io", "iu", "oa", "oai", "oao",
+      "ai", "ao", "au", "ay", "eo", "eu", "ia", "ie", "ieu", "iu", "oa", "oai", "oao",
       "oay", "oe", "oeo", "oi", "oo", "ua", "uay", "ue", "ui", "uo", "uoi", "uou", "uu", "uy",
       "uya", "uye", "uyu", "ye", "yeu",
     ])

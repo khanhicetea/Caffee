@@ -36,6 +36,24 @@ enum TiengVietParser {
       remaining = String(remaining.dropFirst(matched.count))
     }
 
+    // Trường hợp đặc biệt "qu" + "yu" (quỵu): sau phụ âm "qu", "yu" là phần vần của "uyu"
+    // mà không chấp nhận "yu" trần sau các phụ âm khác (tyus, yus vẫn phải recovery).
+    if result.phuAmDau.count == 2,
+      result.phuAmDau[0].lowercased() == "q",
+      result.phuAmDau[1].lowercased() == "u",
+      remaining.count >= 2,
+      String(remaining.prefix(2)).lowercased() == "yu"
+    {
+      result.nguyenAm = Array(remaining.prefix(2))
+      remaining = String(remaining.dropFirst(2))
+      if let matched = TiengViet.PhuAmCuoiTrie.findLongestPrefix(in: remaining) {
+        result.phuAmCuoi = Array(matched)
+        remaining = String(remaining.dropFirst(matched.count))
+      }
+      result.conLai = Array(remaining)
+      return result
+    }
+
     // Tiếp tục với nguyên âm, phụ âm cuối, phần dư
     result = finishParsing(result: &result, remaining: remaining)
 

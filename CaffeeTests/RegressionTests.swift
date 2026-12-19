@@ -210,4 +210,219 @@ final class RegressionTests: EngineTestCase {
       XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
     }
   }
+
+  // MARK: - Phase 1 Engine Optimization
+
+  /// Mark cancellation must work after Backspace and when mark keys are non-adjacent.
+  func testStateDrivenMarkCancellationAfterBackspaceAndNonAdjacent() {
+    for (keys, expected) in [
+      // After Backspace
+      ("tieen<e", "tiee"),
+      ("tasn<s", "tas"),
+      ("dda<d", "dd"),
+      ("tawm<w", "taw"),
+      ("tuwo<w", "tuw"),
+      // Non-adjacent repeated mark keys
+      ("tasns", "tans"),
+      ("taasns", "tâns"),
+      ("tooio", "toio"),
+      ("ddid", "did"),
+      ("ddangsd", "dángd"),
+      ("tawmw", "tamw"),
+      ("tawmsw", "támw"),
+      ("tuwoww", "tuow"),
+      ("tuowiw", "tuoiw"),
+      // WordBuffer.pop() preserves mark key history for subsequent recovery
+      ("tieen<b", "tieeb"),
+      ("tasn<b", "tasb"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
+    }
+
+    for (keys, expected) in [
+      ("tie6n<6", "tie6"),
+      ("ta1n<1", "ta1"),
+      ("d9a<9", "d9"),
+      ("ta1n1", "tan1"),
+      ("to6i6", "toi6"),
+      ("d9i9", "di9"),
+      ("ta8m8", "tam8"),
+      ("u77", "u7"),
+      ("o77", "o7"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .vni), expected, keys)
+    }
+  }
+
+  /// Telex `oo` rime (`soóc`, `boóng`, `xoòng`, `xoong`) while keeping `ooo` → `oo` and `oooo` → `oooo`.
+  func testTelexDoubleORime() {
+    for (keys, expected) in [
+      ("ooo", "oo"),
+      ("oooo", "oooo"),
+      ("sooo", "soo"),
+      ("booo", "boo"),
+      ("xooo", "xoo"),
+      ("sooocs", "soóc"),
+      ("sooosc", "soóc"),
+      ("booongs", "boóng"),
+      ("xooong", "xoong"),
+      ("xooongf", "xoòng"),
+      ("booong", "boong"),
+      ("sooot", "sooot"),
+      ("soooo", "soooo"),
+      ("sooo<o", "sô"),
+      ("soooc<ng", "soong"),
+      ("booocss", "boocs"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
+    }
+  }
+
+  /// Linguistic fixes: no `io` diphthong, `quỵu`, `yểng`/`loẻng`/`xoẻng`, and `c`/`ng` onset rules.
+  func testLinguisticFixes() {
+    for (keys, expected) in [
+      // Removed "io" diphthong while keeping "gi" + "o"
+      ("bios", "bios"),
+      ("kios", "kios"),
+      ("tios", "tios"),
+      ("giof", "giò"),
+      ("giofn", "giòn"),
+      ("gioongs", "giống"),
+      // "quỵu" without accepting bare "yu"
+      ("quyu", "quyu"),
+      ("quyuj", "quỵu"),
+      ("QUYUJ", "QUỴU"),
+      ("quyj" + "u", "quỵu"),
+      ("tyus", "tyus"),
+      ("yus", "yus"),
+      ("quyun", "quyun"),
+      // "yê"/"ye" + "ng" and "oe" + "ng"
+      ("yeengr", "yểng"),
+      ("loengr", "loẻng"),
+      ("xoengr", "xoẻng"),
+      // Onset+vowel rules: c before e/ê/i/y, ng before e/ê/i
+      ("ces", "ces"),
+      ("cer", "cer"),
+      ("cix", "cix"),
+      ("cys", "cys"),
+      ("nges", "nges"),
+      ("ngir", "ngir"),
+      ("ce<as", "cá"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
+    }
+
+    for (keys, expected) in [
+      ("quyu5", "quỵu"),
+      ("ye6ng3", "yểng"),
+      ("loeng3", "loẻng"),
+      ("ci1", "ci1"),
+      ("nge1", "nge1"),
+      ("gio6ng1", "giống"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .vni), expected, keys)
+    }
+  }
+
+  /// Tone removal keys: Telex `z`/`Z` and VNI `0`.
+  func testToneRemovalKeysZAndZero() {
+    for (keys, expected) in [
+      ("masz", "ma"),
+      ("maszz", "maz"),
+      ("MASZ", "MA"),
+      ("MASZZ", "MAZ"),
+      ("tooisz", "tôi"),
+      ("tooiszz", "tôiz"),
+      ("hoofz", "hô"),
+      ("hoofzz", "hôz"),
+      ("dduowcjz", "đươc"),
+      ("dduowcjzz", "đươcz"),
+      ("hoofzs", "hố"),
+      ("masz<", "m"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
+    }
+
+    // Without an active tone, z acts as a normal character
+    XCTAssertEqual(
+      typeOnScreen("zalo", method: .telex, config: EngineConfig(allowForeignConsonants: true)),
+      "zalo")
+    XCTAssertEqual(
+      typeOnScreen("zas", method: .telex, config: EngineConfig(allowForeignConsonants: true)),
+      "zá")
+    XCTAssertEqual(
+      typeOnScreen("zas", method: .telex, config: EngineConfig(allowForeignConsonants: false)),
+      "zas")
+
+    for (keys, expected) in [
+      ("ma10", "ma"),
+      ("ma100", "ma0"),
+      ("to6i10", "tôi"),
+      ("to6i100", "tôi0"),
+      ("d9uo7c50", "đươc"),
+      ("d9uo7c500", "đươc0"),
+      ("ma0", "ma0"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .vni), expected, keys)
+    }
+  }
+
+  /// Telex standalone `w → ư`, double `ww → w`, backspace, English word recovery, and config toggle.
+  func testTelexStandaloneW() {
+    for (keys, expected) in [
+      ("w", "ư"),
+      ("W", "Ư"),
+      ("tw", "tư"),
+      ("TW", "TƯ"),
+      ("twf", "từ"),
+      ("ngw", "ngư"),
+      ("chw", "chư"),
+      ("ddw", "đư"),
+      ("cw", "cư"),
+      ("twowngf", "tường"),
+      ("ww", "w"),
+      ("WW", "W"),
+      ("tww", "tw"),
+      ("ngww", "ngw"),
+      ("ddww", "đw"),
+      // Backspace cleans up standalone w without leaving stale horn
+      ("w<", ""),
+      ("tw<", "t"),
+      ("tw<a", "ta"),
+      // Invalid onsets before ư do not trigger standalone w
+      ("qw", "qw"),
+      ("quw", "quw"),
+      ("ghw", "ghw"),
+      ("nghw", "nghw"),
+      // English words recover cleanly to raw ASCII
+      ("wifi", "wifi"),
+      ("window", "window"),
+      ("while", "while"),
+      ("web", "web"),
+      ("word", "word"),
+      ("swift", "swift"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex), expected, keys)
+    }
+
+    // With allowForeignConsonants = true, standalone w still works and English words still recover
+    let withForeign = EngineConfig(allowForeignConsonants: true)
+    for (keys, expected) in [
+      ("w", "ư"),
+      ("ww", "w"),
+      ("wifi", "wifi"),
+      ("window", "window"),
+      ("while", "while"),
+      ("web", "web"),
+      ("word", "word"),
+      ("swift", "swift"),
+    ] {
+      XCTAssertEqual(typeOnScreen(keys, method: .telex, config: withForeign), expected, keys)
+    }
+
+    // Disabled via config
+    let disabled = EngineConfig(telexStandaloneW: false)
+    XCTAssertEqual(typeOnScreen("w", method: .telex, config: disabled), "w")
+    XCTAssertEqual(typeOnScreen("tw", method: .telex, config: disabled), "tw")
+  }
 }

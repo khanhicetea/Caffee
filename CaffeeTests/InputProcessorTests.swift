@@ -99,18 +99,18 @@ final class InputProcessorTests: XCTestCase {
     XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hồ")
     XCTAssertFalse(inputProcessor.wordBuffer.stopProcessing)
 
-    // Type "z" -> triggers recovery
-    inputProcessor.push(char: "z")
+    // Type "b" -> triggers recovery
+    inputProcessor.push(char: "b")
     XCTAssertTrue(inputProcessor.wordBuffer.stopProcessing)
-    XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hoofz")
+    XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hoofb")
 
     // Backspace
     let replacement = inputProcessor.pop()
     let numBackspaces = replacement.deleteCount
     let diffChars = replacement.insert
 
-    // "hoofz" and "hồ" share "h"
-    // "hoofz" is ["h", "o", "o", "f", "z"] (5 chars)
+    // "hoofb" and "hồ" share "h"
+    // "hoofb" is ["h", "o", "o", "f", "b"] (5 chars)
     // "hồ" is ["h", "ồ"] (2 chars)
     // Common prefix "h" (1 char)
     // Backspaces: 5 - 1 = 4
@@ -118,6 +118,24 @@ final class InputProcessorTests: XCTestCase {
     XCTAssertEqual(String(diffChars), "ồ", "diffChars should be ồ")
     XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hồ", "transformed should be hồ")
     XCTAssertFalse(inputProcessor.wordBuffer.stopProcessing, "stopProcessing should be false")
+  }
+
+  func testTelexToneRemovalZAndDoubleZ() {
+    let inputProcessor = InputProcessor(method: .telex)
+    for ch in "hoof" { inputProcessor.push(char: ch) }
+    XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hồ")
+
+    // z removes tone while keeping circumflex
+    inputProcessor.push(char: "z")
+    XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hô")
+    XCTAssertFalse(inputProcessor.wordBuffer.stopProcessing)
+
+    // Second z immediately cancels and emits literal z
+    inputProcessor.push(char: "z")
+    XCTAssertEqual(inputProcessor.wordBuffer.transformed, "hôz")
+    XCTAssertTrue(inputProcessor.wordBuffer.stopProcessing)
+    XCTAssertTrue(inputProcessor.wordBuffer.wasToggleCancelled)
+    XCTAssertEqual(inputProcessor.wordBuffer.lastToggleToRaw?.afterOutput, "hôz")
   }
 
   func testMouseDownAndFlagsChangedQueueBehindPendingOutput() throws {

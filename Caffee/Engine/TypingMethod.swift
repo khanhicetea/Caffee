@@ -22,67 +22,76 @@ protocol TypingMethod: Sendable {
   /// Xử lý ký tự nhập vào - trả về ý định rõ ràng để WordBuffer phản ứng.
   /// - Parameters:
   ///   - char: Ký tự vừa gõ
-  ///   - keyStr: Toàn bộ chuỗi phím thô của từ hiện tại
   ///   - state: Trạng thái hiện tại
-  func push(char: Character, keyStr: String, state: TiengVietState) -> TypingMethodResult
+  func push(char: Character, state: TiengVietState) -> TypingMethodResult
 
   /// Xóa ký tự cuối cùng - trả về state mới
   func pop(state: TiengVietState) -> TiengVietState
-
-  /// Chuỗi phím thô có đang "hủy dấu" (gõ đúp phím dấu, ...) nên phải trả về chuỗi gốc không.
-  func shouldToggleToRaw(keyStr: String) -> Bool
 }
 
 extension TypingMethod {
   /// Thêm ký tự như bình thường (không áp dụng dấu).
-  func rawResult(_ newState: TiengVietState, keyStr: String) -> TypingMethodResult {
-    if newState.needsRecovery {
-      return .recover(newState)
-    }
-
-    if shouldToggleToRaw(keyStr: keyStr) {
-      return .toggleToRaw(newState)
-    }
-
-    return .insertRaw(newState)
+  func rawResult(_ newState: TiengVietState) -> TypingMethodResult {
+    newState.needsRecovery ? .recover(newState) : .insertRaw(newState)
   }
 
-  /// Áp dụng dấu (thanh, mũ, gạch D); gõ đúp sẽ hủy dấu và in phím thô.
-  func markResult(
-    _ newState: TiengVietState,
-    char: Character,
-    keyStr: String
-  ) -> TypingMethodResult {
-    if shouldToggleToRaw(keyStr: keyStr) {
-      return .toggleToRaw(newState.push(char))
-    }
-
-    if newState.needsRecovery {
-      return .recover(newState)
-    }
-
-    return .applyMark(newState)
-  }
-
-  /// Dấu móc (ư, ơ). Móc "u" trước khi gõ "o" sẽ móc cả hai (tuwo → tươ); gõ phím móc lần nữa
-  /// trên "uo" đã móc (uwow, u7o7) giữ dấu thay vì hủy. Gõ đúp liền nhau (`doubleKey`) vẫn hủy.
-  func hornResult(
+  /// Áp dụng hoặc hủy dấu thanh; bấm lại phím dấu đang có (liền kề hay cách quãng) sẽ hủy dấu và in phím thô.
+  func toneResult(
     _ state: TiengVietState,
-    char: Character,
-    keyStr: String,
-    doubleKey: String
+    tone: DauThanh,
+    char: Character
   ) -> TypingMethodResult {
-    let thanhPhan = state.thanhPhanTieng
-    if thanhPhan.chuaNguyenAmUO, state.dauMu == .muMoc, !keyStr.lowercased().hasSuffix(doubleKey) {
-      return markResult(state.withMocCaHai(), char: char, keyStr: keyStr)
+    if state.dauThanh == tone {
+      return .toggleToRaw(state.withTone(tone).push(char))
     }
-    let mocTruocO = !thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["o", "O"])
-    return markResult(state.withMu(.muMoc, mocCaHai: mocTruocO), char: char, keyStr: keyStr)
+    let newState = state.withTone(tone)
+    return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
+  }
+
+  /// Áp dụng hoặc hủy dấu mũ/trăng; bấm lại phím dấu đang có sẽ hủy dấu và in phím thô.
+  func muResult(
+    _ state: TiengVietState,
+    mu: DauMu,
+    char: Character
+  ) -> TypingMethodResult {
+    if state.dauMu == mu {
+      return .toggleToRaw(state.withMu(mu).push(char))
+    }
+    let newState = state.withMu(mu)
+    return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
+  }
+
+  /// Áp dụng hoặc hủy gạch ngang D (d ↔ đ); bấm lại khi đã có đ sẽ hủy đ và in phím thô.
+  func gachDResult(_ state: TiengVietState, char: Character) -> TypingMethodResult {
+    if state.gachD {
+      return .toggleToRaw(state.withGachD().push(char))
+    }
+    let newState = state.withGachD()
+    return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
+  }
+
+  /// Dấu móc (ư, ơ). Móc "u" trước khi gõ "o" sẽ móc cả hai (tuwo → tươ); gõ phím móc thêm một lần
+  /// trên "uo" chưa móc sau "o" (uwow, u7o7) giữ cả hai dấu móc thay vì hủy. Bấm lại sau đó sẽ hủy.
+  func hornResult(_ state: TiengVietState, char: Character) -> TypingMethodResult {
+    let thanhPhan = state.thanhPhanTieng
+    if state.standaloneW {
+      return .toggleToRaw(state.cancellingStandaloneW(char))
+    }
+    if thanhPhan.chuaNguyenAmUO, state.dauMu == .muMoc, !state.hornAfterO {
+      let newState = state.withMocCaHai(hornAfterO: true)
+      return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
+    }
+    if state.dauMu == .muMoc {
+      return .toggleToRaw(state.withMu(.muMoc).push(char))
+    }
+    let hasO = thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["o", "O"])
+    let newState = state.withMu(.muMoc, mocCaHai: !hasO, hornAfterO: hasO)
+    return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
   }
 }
 
 /// Kết quả xử lý của engine cho một phím vừa nhập.
-enum TypingMethodResult {
+enum TypingMethodResult: Sendable {
   case insertRaw(TiengVietState)
   case applyMark(TiengVietState)
   case toggleToRaw(TiengVietState)

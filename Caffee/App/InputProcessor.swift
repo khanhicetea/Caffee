@@ -14,17 +14,31 @@ import Foundation
 /// WordBuffer manages the Vietnamese word state during typing.
 /// It tracks the current word being typed, handles push/pop operations,
 /// and manages recovery mode with a snapshot stack for multi-step rollback.
-struct WordBuffer {
+struct WordBuffer: Sendable {
 
-  struct Snapshot {
+  enum KeyRole: Sendable {
+    case base(index: Int)
+    case tone
+    case mu
+    case gachD
+  }
+
+  struct KeyEntry: Sendable {
+    let char: Character
+    let role: KeyRole
+  }
+
+  struct Snapshot: Sendable {
     let wordState: TiengVietState
     let keys: [Character]
+    let keyEntries: [KeyEntry]
     let transformed: String
     let stopProcessing: Bool
     let wasToggleCancelled: Bool
   }
 
   var keys: [Character] = []
+  private var keyEntries: [KeyEntry] = []
   var stopProcessing = false
   var wasToggleCancelled = false
   var lastTransformed = ""
@@ -44,22 +58,28 @@ struct WordBuffer {
   /// Populated during `push` when a double-tap or invalid-combo cancels marks back to raw.
   var lastToggleToRaw: (beforeRaw: String, beforeOutput: String, afterOutput: String)?
 
+  func makeSnapshot() -> Snapshot {
+    Snapshot(
+      wordState: wordState,
+      keys: keys,
+      keyEntries: keyEntries,
+      transformed: transformed,
+      stopProcessing: stopProcessing,
+      wasToggleCancelled: wasToggleCancelled
+    )
+  }
+
   // MARK: - Word Lifecycle
 
   mutating func newWord(storePrevious: Bool = false) {
     previousWord = nil
     if storePrevious && (!transformed.isEmpty || !keys.isEmpty) {
-      previousWord = Snapshot(
-        wordState: wordState,
-        keys: keys,
-        transformed: transformed,
-        stopProcessing: stopProcessing,
-        wasToggleCancelled: wasToggleCancelled
-      )
+      previousWord = makeSnapshot()
     }
     wordState = .empty(config: config)
 
     keys = []
+    keyEntries = []
     lastValidSnapshot = nil
     lastToggleToRaw = nil
     stopProcessing = false
@@ -77,6 +97,7 @@ struct WordBuffer {
     if stopProcessing, let valid = lastValidSnapshot, keys.count == valid.keys.count + 1 {
       wordState = valid.wordState
       keys = valid.keys
+      keyEntries = valid.keyEntries
       transformed = valid.transformed
       stopProcessing = valid.stopProcessing
       wasToggleCancelled = valid.wasToggleCancelled
@@ -90,12 +111,14 @@ struct WordBuffer {
     // state would lose keys that were used as marks before recovery (texting⌫ → tetin).
     if stopProcessing, !transformed.isEmpty {
       _ = keys.popLast()
+      _ = keyEntries.popLast()
       transformed.removeLast()
       wordState = engine.pop(state: wordState)
       lastValidSnapshot = nil
       if transformed.isEmpty {
         wordState = .empty(config: config)
         keys = []
+        keyEntries = []
         stopProcessing = false
         wasToggleCancelled = false
       } else if !wasToggleCancelled, transformed.allSatisfy(\.isASCII) {
@@ -103,6 +126,7 @@ struct WordBuffer {
         if !rebuilt.needsRecovery && rebuilt.thanhPhanTieng.conLai.isEmpty {
           wordState = rebuilt
           keys = Array(transformed)
+          keyEntries = keys.enumerated().map { KeyEntry(char: $1, role: .base(index: $0)) }
           stopProcessing = false
         }
       }
@@ -115,6 +139,7 @@ struct WordBuffer {
       wordState = prev.wordState
       previousWord = nil
       keys = prev.keys
+      keyEntries = prev.keyEntries
       transformed = prev.transformed
       lastTransformed = transformed
       stopProcessing = prev.stopProcessing
@@ -123,9 +148,24 @@ struct WordBuffer {
       return .none  // Let OS handle the backspace that brought us here
     }
 
-    // Normal pop: remove last character
-    wordState = engine.pop(state: wordState)
-    keys = Array(wordState.chuKhongDau)
+    // Normal pop: remove last visible character while preserving mark key history for active marks
+    if !wordState.isBlank {
+      let poppedIndex = wordState.chuKhongDau.count - 1
+      wordState = engine.pop(state: wordState)
+      keyEntries.removeAll { entry in
+        switch entry.role {
+        case .base(let index):
+          return index >= poppedIndex
+        case .tone:
+          return wordState.dauThanh == .bang && !wordState.justRemovedTone
+        case .mu:
+          return wordState.dauMu == .khongMu && !wordState.circumflexOLocked
+        case .gachD:
+          return !wordState.gachD
+        }
+      }
+      keys = keyEntries.map(\.char)
+    }
     stopProcessing = wordState.needsRecovery
 
     if stopProcessing {
@@ -151,27 +191,24 @@ struct WordBuffer {
     lastToggleToRaw = nil
 
     // Save current state before mutation
-    let snapshot = Snapshot(
-      wordState: wordState,
-      keys: keys,
-      transformed: transformed,
-      stopProcessing: stopProcessing,
-      wasToggleCancelled: wasToggleCancelled
-    )
+    let snapshot = makeSnapshot()
 
     keys.append(char)
     lastTransformed = transformed
 
     if stopProcessing {
+      keyEntries.append(KeyEntry(char: char, role: .base(index: wordState.chuKhongDau.count)))
       transformed.append(char)
       wordState = wordState.push(char)
       return
     }
 
-    let result = engine.push(char: char, keyStr: String(keys), state: wordState)
+    let result = engine.push(char: char, state: wordState)
 
     switch result {
     case .insertRaw(let newState), .applyMark(let newState):
+      keyEntries.append(
+        KeyEntry(char: char, role: Self.role(from: snapshot.wordState, to: newState)))
       wordState = newState
       stopProcessing = false
       wasToggleCancelled = false
@@ -180,6 +217,8 @@ struct WordBuffer {
       lastValidSnapshot = nil
 
     case .toggleToRaw(let newState):
+      keyEntries.append(
+        KeyEntry(char: char, role: .base(index: snapshot.wordState.chuKhongDau.count)))
       wordState = newState
       stopProcessing = true
       wasToggleCancelled = true
@@ -193,6 +232,8 @@ struct WordBuffer {
       )
 
     case .recover(let newState):
+      keyEntries.append(
+        KeyEntry(char: char, role: .base(index: snapshot.wordState.chuKhongDau.count)))
       wordState = newState
       stopProcessing = true
       wasToggleCancelled = false
@@ -204,6 +245,19 @@ struct WordBuffer {
         lastValidSnapshot = snapshot
       }
     }
+  }
+
+  private static func role(from oldState: TiengVietState, to newState: TiengVietState) -> KeyRole {
+    if newState.chuKhongDau.count > oldState.chuKhongDau.count {
+      return .base(index: oldState.chuKhongDau.count)
+    }
+    if newState.gachD != oldState.gachD {
+      return .gachD
+    }
+    if newState.dauThanh != oldState.dauThanh || newState.justRemovedTone {
+      return .tone
+    }
+    return .mu
   }
 }
 
@@ -482,13 +536,7 @@ class InputProcessor {
     else { return false }
 
     let originalWord = wordBuffer.transformed
-    let originalSnapshot = WordBuffer.Snapshot(
-      wordState: wordBuffer.wordState,
-      keys: wordBuffer.keys,
-      transformed: originalWord,
-      stopProcessing: wordBuffer.stopProcessing,
-      wasToggleCancelled: wordBuffer.wasToggleCancelled
-    )
+    let originalSnapshot = wordBuffer.makeSnapshot()
     let replacement = Replacement.diff(
       from: originalWord,
       to: match.replacementText + String(boundaryChar)

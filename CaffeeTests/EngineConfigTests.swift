@@ -100,7 +100,7 @@ final class EngineConfigTests: XCTestCase {
   func testGeneratedCaseVariantsCoverEveryCasing() {
     XCTAssertEqual(TiengViet.PhuAmGhep.count, 48)
     XCTAssertEqual(TiengViet.PhuAmCuoi.count, 22)
-    XCTAssertEqual(TiengViet.NguyenAmGhep.count, 180)
+    XCTAssertEqual(TiengViet.NguyenAmGhep.count, 176)
     XCTAssertEqual(TiengViet.NguyenAmUO, ["uo", "uoi", "uou"])
     XCTAssertTrue(TiengVietParser.parse(Array("TUOi")).chuaNguyenAmUO)
     XCTAssertTrue(TiengViet.PhuAmGhep.contains("nGH"))
@@ -111,6 +111,17 @@ final class EngineConfigTests: XCTestCase {
     let lengths = TiengViet.NguyenAmGhep.map(\.count)
     XCTAssertEqual(lengths, lengths.sorted(by: >))
     XCTAssertEqual(caseVariants(of: ["ng"]), ["NG", "Ng", "nG", "ng"])
+  }
+
+  func testTelexStandaloneWFollowsConfig() {
+    let on = EngineConfig(telexStandaloneW: true)
+    let off = EngineConfig(telexStandaloneW: false)
+    XCTAssertEqual(type("w", config: on), "ư")
+    XCTAssertEqual(type("W", config: on), "Ư")
+    XCTAssertEqual(type("tw", config: on), "tư")
+    XCTAssertEqual(type("w", config: off), "w")
+    XCTAssertEqual(type("W", config: off), "W")
+    XCTAssertEqual(type("tw", config: off), "tw")
   }
 
   func testMixedCaseSyllablesStillParse() {

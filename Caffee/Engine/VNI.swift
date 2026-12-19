@@ -43,22 +43,21 @@ struct VNI: TypingMethod {
   /// Xử lý ký tự nhập vào theo kiểu gõ VNI
   /// - Parameters:
   ///   - char: Ký tự vừa gõ
-  ///   - keyStr: Toàn bộ chuỗi phím thô của từ hiện tại
   ///   - state: Trạng thái TiengVietState hiện tại
   /// - Returns: Kết quả xử lý với ý định rõ ràng
-  public func push(char: Character, keyStr: String, state: TiengVietState) -> TypingMethodResult {
+  public func push(char: Character, state: TiengVietState) -> TypingMethodResult {
     let thanhPhan = state.thanhPhanTieng
 
     // Bỏ qua nếu từ có phần không hợp lệ (conLai)
     if !thanhPhan.conLai.isEmpty {
-      return rawResult(state.push(char), keyStr: keyStr)
+      return rawResult(state.push(char))
     }
 
-    // Xử lý d9 → đ (phím 9 sau chữ d)
+    // Xử lý d9 → đ (phím 9 khi âm tiết bắt đầu bằng d)
     if let chuCaiDau = state.chuKhongDau.first,
       (char == "9") && (chuCaiDau == "d" || chuCaiDau == "D")
     {
-      return markResult(state.withGachD(), char: char, keyStr: keyStr)
+      return gachDResult(state, char: char)
     }
 
     // Xử lý các phím số dấu (chỉ khi đã có nguyên âm)
@@ -66,32 +65,41 @@ struct VNI: TypingMethod {
       switch char {
       // Phím dấu thanh: 1=sắc, 2=huyền, 3=hỏi, 4=ngã, 5=nặng
       case "1":
-        return markResult(state.withTone(.sac), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .sac, char: char)
       case "2":
-        return markResult(state.withTone(.huyen), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .huyen, char: char)
       case "3":
-        return markResult(state.withTone(.hoi), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .hoi, char: char)
       case "4":
-        return markResult(state.withTone(.nga), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .nga, char: char)
       case "5":
-        return markResult(state.withTone(.nang), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .nang, char: char)
+
+      // Phím 0: xóa dấu thanh (ma10 → ma, ma100 → ma0)
+      case "0":
+        if state.justRemovedTone {
+          return .toggleToRaw(state.push(char))
+        }
+        if state.dauThanh != .bang {
+          return .applyMark(state.clearingTone())
+        }
 
       // Phím 6: dấu mũ (^) cho a, e, o → â, ê, ô
       case "6":
         if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["a", "A", "o", "O", "e", "E"]) {
-          return markResult(state.withMu(.muUp), char: char, keyStr: keyStr)
+          return muResult(state, mu: .muUp, char: char)
         }
 
       // Phím 7: dấu móc (horn) cho u, o → ư, ơ
       case "7":
         if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["u", "o", "U", "O"]) {
-          return hornResult(state, char: char, keyStr: keyStr, doubleKey: "77")
+          return hornResult(state, char: char)
         }
 
       // Phím 8: dấu trăng (breve) cho a → ă
       case "8":
         if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["a", "A"]) {
-          return markResult(state.withMu(.muNgua), char: char, keyStr: keyStr)
+          return muResult(state, mu: .muNgua, char: char)
         }
 
       default:
@@ -100,39 +108,11 @@ struct VNI: TypingMethod {
     }
 
     // Không áp dụng dấu, thêm ký tự như bình thường
-    return rawResult(state.push(char), keyStr: keyStr)
+    return rawResult(state.push(char))
   }
 
   /// Xóa ký tự cuối cùng
   public func pop(state: TiengVietState) -> TiengVietState {
     return state.pop()
-  }
-
-  // MARK: - Toggle rules
-
-  /// Kiểm tra có nên chuyển sang chuỗi thô VNI không.
-  func shouldToggleToRaw(keyStr: String) -> Bool {
-    let lowerKeyStr = keyStr.lowercased()
-
-    // 1. Check simple suffixes (double tap tone marks)
-    let simpleSuffixes = ["11", "22", "33", "44", "55", "77", "88"]
-    if simpleSuffixes.contains(where: { lowerKeyStr.hasSuffix($0) }) {
-      return true
-    }
-
-    // 2. Check complex cases (double tap vowel/d when it already exists)
-    // "66", "99" -> Cancel mark if the character exists before
-
-    // Check "66" suffix: requires 'a', 'e', or 'o' to exist previously (circumflex)
-    if lowerKeyStr.hasSuffix("66") {
-      return lowerKeyStr.contains("a") || lowerKeyStr.contains("e") || lowerKeyStr.contains("o")
-    }
-
-    // Check "99" suffix: requires 'd' to exist previously (stroked d)
-    if lowerKeyStr.hasSuffix("99") {
-      return lowerKeyStr.hasPrefix("d")
-    }
-
-    return false
   }
 }

@@ -38,27 +38,40 @@ import Foundation
 
 struct Telex: TypingMethod {
 
+  /// Các phụ âm đầu không thể đứng trước nguyên âm `ư` khi gõ `w` đứng riêng.
+  private static let invalidOnsetsBeforeStandaloneU: Set<String> = [
+    "q", "qu", "gh", "ngh", "z", "w", "j", "f",
+  ]
+
   // MARK: - TypingMethod Protocol
 
   /// Xử lý ký tự nhập vào theo kiểu gõ Telex
   /// - Parameters:
   ///   - char: Ký tự vừa gõ
-  ///   - keyStr: Toàn bộ chuỗi phím thô của từ hiện tại
   ///   - state: Trạng thái TiengVietState hiện tại
   /// - Returns: Kết quả xử lý với ý định rõ ràng
-  public func push(char: Character, keyStr: String, state: TiengVietState) -> TypingMethodResult {
+  public func push(char: Character, state: TiengVietState) -> TypingMethodResult {
     let thanhPhan = state.thanhPhanTieng
 
     // Bỏ qua nếu từ có phần không hợp lệ (conLai)
     if !thanhPhan.conLai.isEmpty {
-      return rawResult(state.push(char), keyStr: keyStr)
+      return rawResult(state.push(char))
     }
 
-    // Xử lý dd → đ (phím d gõ 2 lần)
+    // Xử lý dd → đ (phím d khi âm tiết bắt đầu bằng d)
     if let chuCaiDau = state.chuKhongDau.first,
       (char == "d" || char == "D") && (chuCaiDau == "d" || chuCaiDau == "D")
     {
-      return markResult(state.withGachD(), char: char, keyStr: keyStr)
+      return gachDResult(state, char: char)
+    }
+
+    // Phím w đứng riêng khi chưa có nguyên âm (w → ư, tw → tư, ngw → ngư, ddw → đư)
+    if state.config.telexStandaloneW,
+      char == "w" || char == "W",
+      thanhPhan.nguyenAm.isEmpty,
+      Self.canPrecedeStandaloneU(phuAmDau: thanhPhan.phuAmDau)
+    {
+      return .applyMark(state.withStandaloneW(char))
     }
 
     // Xử lý các phím dấu (chỉ khi đã có nguyên âm)
@@ -66,39 +79,61 @@ struct Telex: TypingMethod {
       switch char {
       // Phím dấu thanh: s=sắc, f=huyền, r=hỏi, x=ngã, j=nặng
       case "s", "S":
-        return markResult(state.withTone(.sac), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .sac, char: char)
       case "f", "F":
-        return markResult(state.withTone(.huyen), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .huyen, char: char)
       case "r", "R":
-        return markResult(state.withTone(.hoi), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .hoi, char: char)
       case "x", "X":
-        return markResult(state.withTone(.nga), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .nga, char: char)
       case "j", "J":
-        return markResult(state.withTone(.nang), char: char, keyStr: keyStr)
+        return toneResult(state, tone: .nang, char: char)
+
+      // Phím xóa dấu thanh: z (masz → ma, maszz → maz)
+      case "z", "Z":
+        if state.justRemovedTone {
+          return .toggleToRaw(state.push(char))
+        }
+        if state.dauThanh != .bang {
+          return .applyMark(state.clearingTone())
+        }
 
       // Phím dấu mũ: aa=â, ee=ê, oo=ô (gõ đúp nguyên âm)
       case "a", "o", "e", "A", "O", "E":
+        let lowerChar = char.lowercased()
+        if lowerChar == "o" && state.circumflexOLocked {
+          break
+        }
         // "oe" + "o" and "oa" + "o" spell the triphthongs "oeo" / "oao" (ngoèo, ngoào),
         // not a circumflex.
         let lowerVowel = String(thanhPhan.nguyenAm).lowercased()
-        let isTriphthongO =
-          (lowerVowel == "oe" || lowerVowel == "oa") && (char == "o" || char == "O")
-        let hoaThuong = [Character(char.lowercased()), Character(char.uppercased())]
+        let isTriphthongO = (lowerVowel == "oe" || lowerVowel == "oa") && lowerChar == "o"
+        let hoaThuong = [Character(lowerChar), Character(char.uppercased())]
         if !isTriphthongO && thanhPhan.nguyenAmChua1KyTu(mangKyTu: hoaThuong) {
-          return markResult(state.withMu(.muUp), char: char, keyStr: keyStr)
+          // Hủy mũ "ô" trên nguyên âm đơn "o" khi chưa có phụ âm cuối tạo vần "oo"
+          // (sooo → soo, soóc, boóng, xoòng) mà không khóa phần còn lại của từ.
+          if lowerChar == "o",
+            state.dauMu == .muUp,
+            lowerVowel == "o",
+            thanhPhan.phuAmCuoi.isEmpty
+          {
+            let newState = state.withDoubleO(char)
+            return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
+          }
+          return muResult(state, mu: .muUp, char: char)
         }
 
       // Phím w: dấu móc (ơ, ư) hoặc dấu trăng (ă) tùy nguyên âm
       case "w", "W":
         if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["u", "U"]) {
           // uw → ư (móc), uow → ươ
-          return hornResult(state, char: char, keyStr: keyStr, doubleKey: "ww")
+          return hornResult(state, char: char)
         } else if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["a", "A"]) {
           // aw → ă (trăng)
-          return markResult(state.withMu(.muNgua), char: char, keyStr: keyStr)
+          return muResult(state, mu: .muNgua, char: char)
         } else if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["o", "O"]) {
           // ow → ơ (móc)
-          return markResult(state.withMu(.muMoc), char: char, keyStr: keyStr)
+          return hornResult(state, char: char)
         }
 
       default:
@@ -107,7 +142,7 @@ struct Telex: TypingMethod {
     }
 
     // Không áp dụng dấu, thêm ký tự như bình thường
-    return rawResult(state.push(char), keyStr: keyStr)
+    return rawResult(state.push(char))
   }
 
   /// Xóa ký tự cuối cùng
@@ -115,48 +150,8 @@ struct Telex: TypingMethod {
     state.pop()
   }
 
-  // MARK: - Toggle rules
-
-  /// Kiểm tra có nên chuyển sang chuỗi thô Telex không.
-  func shouldToggleToRaw(keyStr: String) -> Bool {
-    let lowerKeyStr = keyStr.lowercased()
-
-    // 1. Check simple suffixes (double tap tone marks or w)
-    if lowerKeyStr.hasSuffix("ss") || lowerKeyStr.hasSuffix("ff") || lowerKeyStr.hasSuffix("rr")
-      || lowerKeyStr.hasSuffix("xx") || lowerKeyStr.hasSuffix("jj") || lowerKeyStr.hasSuffix("ww")
-    {
-      return true
-    }
-
-    // 2. Check digit suffix
-    if let lastChar = lowerKeyStr.last, lastChar.isNumber {
-      return true
-    }
-
-    // 3. Check complex cases (double tap vowel/d when it already exists)
-    // "aa", "oo", "ee", "dd" -> Cancel mark if the character exists before
-
-    // Check "aa" suffix: requires 'a' to exist previously
-    if lowerKeyStr.hasSuffix("aa") {
-      // Check content before suffix for 'a'
-      return lowerKeyStr.dropLast(2).contains("a")
-    }
-
-    // Check "oo" suffix: requires 'o' to exist previously
-    if lowerKeyStr.hasSuffix("oo") {
-      return lowerKeyStr.dropLast(2).contains("o")
-    }
-
-    // Check "ee" suffix: requires 'e' to exist previously
-    if lowerKeyStr.hasSuffix("ee") {
-      return lowerKeyStr.dropLast(2).contains("e")
-    }
-
-    // Check "dd" suffix: requires 'd' to exist previously at the start of the word
-    if lowerKeyStr.hasSuffix("dd") {
-      return lowerKeyStr.dropLast(2).hasPrefix("d")
-    }
-
-    return false
+  private static func canPrecedeStandaloneU(phuAmDau: [Character]) -> Bool {
+    if phuAmDau.isEmpty { return true }
+    return !invalidOnsetsBeforeStandaloneU.contains(String(phuAmDau).lowercased())
   }
 }
