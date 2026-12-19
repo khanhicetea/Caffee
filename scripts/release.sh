@@ -151,6 +151,19 @@ xcrun stapler staple "$DMG"
 xcrun stapler validate "$DMG"
 spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1 | head -3
 
+# ---------------------------------------------------------------- presets
+step "Bundle predefined rules presets"
+PRESET_TELEX_SRC="$ROOT/presets/caffee-rules-telex.json"
+PRESET_VNI_SRC="$ROOT/presets/caffee-rules-vni.json"
+[[ -f "$PRESET_TELEX_SRC" && -f "$PRESET_VNI_SRC" ]] || die "missing presets/caffee-rules-{telex,vni}.json"
+cp "$PRESET_TELEX_SRC" "$OUT/caffee-rules-telex.json"
+cp "$PRESET_VNI_SRC" "$OUT/caffee-rules-vni.json"
+mkdir -p "$ROOT/web/presets"
+cp "$PRESET_TELEX_SRC" "$ROOT/web/presets/caffee-rules-telex.json"
+cp "$PRESET_VNI_SRC" "$ROOT/web/presets/caffee-rules-vni.json"
+PRESET_TELEX_SHA256="$(shasum -a 256 "$OUT/caffee-rules-telex.json" | awk '{print $1}')"
+PRESET_VNI_SHA256="$(shasum -a 256 "$OUT/caffee-rules-vni.json" | awk '{print $1}')"
+
 # ---------------------------------------------------------------- sparkle + checksums
 # Must run last: stapling changes the DMG bytes, so the signature has to cover the final file.
 step "Sparkle signature"
@@ -175,11 +188,25 @@ cat > "$OUT/release-info.json" <<JSON
   "sparkle_ed_signature": "$ED_SIG",
   "length": $LENGTH,
   "sha256": "$SHA256",
-  "pub_date": "$PUB_DATE"
+  "pub_date": "$PUB_DATE",
+  "presets": {
+    "telex": {
+      "file": "$OUT/caffee-rules-telex.json",
+      "name": "caffee-rules-telex.json",
+      "download_url": "https://github.com/khanhicetea/Caffee/releases/download/$TAG/caffee-rules-telex.json",
+      "sha256": "$PRESET_TELEX_SHA256"
+    },
+    "vni": {
+      "file": "$OUT/caffee-rules-vni.json",
+      "name": "caffee-rules-vni.json",
+      "download_url": "https://github.com/khanhicetea/Caffee/releases/download/$TAG/caffee-rules-vni.json",
+      "sha256": "$PRESET_VNI_SHA256"
+    }
+  }
 }
 JSON
 
 step "Release ready: $TAG"
 cat "$OUT/release-info.json"
 echo
-echo "Next: update web/{appcast.xml,index.html,download.html}, upload the DMG to the GitHub release $TAG, deploy web/."
+echo "Next: update web/{appcast.xml,index.html,download.html}, upload the DMG + caffee-rules-{telex,vni}.json to the GitHub release $TAG, deploy web/."

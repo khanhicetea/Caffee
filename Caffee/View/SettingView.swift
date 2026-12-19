@@ -20,7 +20,7 @@ struct SettingsRootView: View {
       AboutSettingsView()
         .tabItem { Label("Giới thiệu", systemImage: "info.circle") }
     }
-    .frame(width: 580)
+    .frame(width: 620)
   }
 }
 

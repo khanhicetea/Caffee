@@ -2,9 +2,41 @@
 //  SmartSettingsView.swift
 //  Caffee
 //
+//  Visual Smart Mode settings pane with mode cards, searchable replacement rules,
+//  import/export, suggestion review, and privacy controls.
+//
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+private enum SmartSubTab: String, CaseIterable, Identifiable {
+  case rules
+  case suggestions
+  case privacy
+
+  var id: String { rawValue }
+}
+
+private enum SmartRuleFilter: String, CaseIterable, Identifiable {
+  case all
+  case enabled
+  case disabled
+  case manual
+  case learned
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .all: return "Tất cả"
+    case .enabled: return "Đang bật"
+    case .disabled: return "Đang tắt"
+    case .manual: return "Thủ công"
+    case .learned: return "Đã học"
+    }
+  }
+}
 
 private enum SmartCategoryFilter: String, CaseIterable, Identifiable {
   case all
@@ -22,16 +54,78 @@ private enum SmartCategoryFilter: String, CaseIterable, Identifiable {
   }
 }
 
-/// Settings tab for opt-in local typo/Eng-Vi learning, suggestions, active rules, and privacy.
+private enum RuleEditorTarget: Identifiable {
+  case add
+  case edit(SmartRule)
+
+  var id: String {
+    switch self {
+    case .add: return "add"
+    case .edit(let rule): return rule.id.uuidString
+    }
+  }
+
+  var existingRule: SmartRule? {
+    switch self {
+    case .add: return nil
+    case .edit(let rule): return rule
+    }
+  }
+}
+
+private struct ImportRulesPayload: Identifiable {
+  let id = UUID()
+  let fileName: String
+  let parseResult: SmartRulesParseResult
+}
+
+private struct FeedbackBannerState: Equatable {
+  let message: String
+  let isError: Bool
+  let revealURL: URL?
+}
+
+/// Settings tab for opt-in local typo/Eng-Vi learning, replacement rules, import/export, and privacy.
 struct SmartSettingsView: View {
   @Environment(AppState.self) var appState
+
+  @State private var selectedTab: SmartSubTab = .rules
+  @State private var hasSelectedInitialTab = false
+  @State private var ruleSearchText = ""
+  @State private var ruleFilter: SmartRuleFilter = .all
   @State private var categoryFilter: SmartCategoryFilter = .all
-  @State private var showingAddRuleSheet = false
+
+  @State private var editorTarget: RuleEditorTarget?
+  @State private var importPayload: ImportRulesPayload?
   @State private var showingVaultSheet = false
   @State private var showingWipeObservationsConfirm = false
   @State private var showingWipeAllConfirm = false
+  @State private var feedbackBanner: FeedbackBannerState?
 
   private var smart: SmartTypingService { appState.smart }
+
+  private var filteredRules: [SmartRule] {
+    let query = ruleSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return smart.rules.filter { rule in
+      switch ruleFilter {
+      case .all: break
+      case .enabled: guard rule.isEnabled else { return false }
+      case .disabled: guard !rule.isEnabled else { return false }
+      case .manual: guard rule.category == .manual else { return false }
+      case .learned: guard rule.category != .manual else { return false }
+      }
+
+      guard !query.isEmpty else { return true }
+      if rule.triggerOutput.localizedCaseInsensitiveContains(query) { return true }
+      if rule.replacement.localizedCaseInsensitiveContains(query) { return true }
+      if let raw = rule.triggerRaw, raw.localizedCaseInsensitiveContains(query) { return true }
+      if rule.requiredPreviousWords.contains(where: { $0.localizedCaseInsensitiveContains(query) })
+      {
+        return true
+      }
+      return false
+    }
+  }
 
   private var filteredSuggestions: [CorrectionSuggestion] {
     smart.suggestions.filter { item in
@@ -57,188 +151,86 @@ struct SmartSettingsView: View {
     }
   }
 
+  private var enabledRulesCount: Int {
+    smart.rules.filter(\.isEnabled).count
+  }
+
   var body: some View {
     @Bindable var smart = appState.smart
-    Form {
-      Section {
-        Picker("Chế độ hoạt động", selection: $smart.mode) {
-          ForEach(SmartLearningMode.allCases, id: \.self) { mode in
-            Text(mode.title).tag(mode)
-          }
-        }
-        if smart.mode == .smartGlide {
-          Toggle(
-            "Tự sửa trượt nhịp dấu Telex sau Space (vd: lfa → là, thfi → thì)",
-            isOn: $smart.autoFixTelexToneOrder
-          )
-        }
-      } header: {
-        Text("Học & Tự sửa thông minh")
-      } footer: {
-        Text(
-          "Mặc định tắt. Khi bật, Caffee chỉ lưu bộ đếm ẩn danh theo ngày trên máy (không nhật ký gõ, tắt ở ô mật khẩu). Chỉ tự sửa sau Space với các luật bạn duyệt; bấm ⌫ lần đầu trong 3 giây để hoàn tác."
-        )
-      }
+    VStack(spacing: 0) {
+      modeSelectorHeader(smart: $smart)
 
-      if smart.mode != .off || !smart.rules.isEmpty || smart.stats.totalObserved > 0 {
-        Section {
-          HStack(spacing: 10) {
-            SmartStatTile(title: "Phát hiện", value: "\(smart.stats.totalObserved)")
-            SmartStatTile(title: "Chờ duyệt", value: "\(smart.stats.pendingSuggestions)")
-            SmartStatTile(title: "Luật bật", value: "\(smart.stats.activeRulesCount)")
-            SmartStatTile(title: "Đã tự cứu", value: "\(smart.stats.totalAutoApplied)")
-          }
-          .padding(.vertical, 2)
+      Divider()
 
-          Picker("Khoảng thời gian", selection: $smart.selectedWindow) {
-            ForEach(SmartTimeWindow.allCases) { window in
-              Text(window.title).tag(window)
-            }
-          }
-          .pickerStyle(.segmented)
+      subTabBar
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
 
-          Picker("Nhóm gợi ý", selection: $categoryFilter) {
-            ForEach(SmartCategoryFilter.allCases) { filter in
-              Text(filter.title).tag(filter)
-            }
-          }
-          .pickerStyle(.segmented)
-        } header: {
-          Text("Tổng quan")
-        }
+      Divider()
 
-        Section {
-          if filteredSuggestions.isEmpty {
-            Text(
-              "Chưa có gợi ý nào trong \(smart.selectedWindow.title.lowercased()) qua. Gợi ý xuất hiện khi một lỗi gõ hoặc hủy dấu Anh–Việt lặp lại ít nhất 2 lần."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-          } else {
-            ForEach(filteredSuggestions) { suggestion in
-              SuggestionRow(
-                suggestion: suggestion,
-                onApprove: { scope, prevWords in
-                  Task {
-                    await smart.approveSuggestion(
-                      suggestion, scope: scope, requiredPreviousWords: prevWords)
-                  }
-                },
-                onDismiss: {
-                  Task { await smart.dismissSuggestion(suggestion) }
-                }
-              )
-            }
-          }
-        } header: {
-          Text("Gợi ý cho bạn (\(filteredSuggestions.count))")
-        }
-
-        Section {
-          if smart.rules.isEmpty {
-            Text("Chưa có luật nào được bật. Duyệt từ gợi ý phía trên hoặc thêm thủ công.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          } else {
-            ForEach(smart.rules) { rule in
-              SmartRuleRow(
-                rule: rule,
-                onToggle: { Task { await smart.toggleRule(id: rule.id) } },
-                onDelete: { Task { await smart.deleteRule(id: rule.id) } }
-              )
-            }
-          }
-
-          Button("Thêm luật thủ công…", systemImage: "plus.circle") {
-            showingAddRuleSheet = true
-          }
-        } header: {
-          Text("Luật tự lướt sau Space (\(smart.rules.count))")
-        }
-
-        Section {
-          Picker("Tự xóa dữ liệu học sau", selection: $smart.retentionDays) {
-            ForEach(SmartTimeWindow.allCases) { window in
-              Text(window.title).tag(window.rawValue)
-            }
-          }
-
-          ForEach(Array(smart.excludedApps).sorted(), id: \.self) { bundleId in
-            HStack {
-              Image(nsImage: AppInfo.icon(for: bundleId))
-                .resizable()
-                .frame(width: 18, height: 18)
-              Text(AppInfo.name(for: bundleId))
-              Spacer()
-              Button("Bỏ loại trừ", systemImage: "minus.circle") {
-                smart.removeExcludedApp(bundleId)
-              }
-              .labelStyle(.iconOnly)
-              .buttonStyle(.borderless)
-              .help("Cho phép học lại trong ứng dụng này")
-            }
-          }
-
-          Menu("Thêm ứng dụng loại trừ…") {
-            if runningAppsNotExcluded.isEmpty {
-              Text("Không còn ứng dụng đang chạy nào")
-            } else {
-              ForEach(runningAppsNotExcluded, id: \.self) { bundleId in
-                Button(AppInfo.name(for: bundleId)) {
-                  smart.addExcludedApp(bundleId)
-                }
-              }
-            }
-          }
-
-          LabeledContent("Dung lượng dữ liệu cục bộ") {
-            Text(
-              ByteCountFormatter.string(
-                fromByteCount: smart.stats.databaseSizeBytes, countStyle: .file)
-            )
-            .foregroundStyle(.secondary)
-          }
-
-          HStack {
-            Button("Xem dữ liệu đang lưu…") {
-              Task {
-                await smart.loadRawBuckets()
-                showingVaultSheet = true
-              }
-            }
-            Spacer()
-            Button("Xóa lịch sử học", role: .destructive) {
-              showingWipeObservationsConfirm = true
-            }
-            Button("Xóa toàn bộ", role: .destructive) {
-              showingWipeAllConfirm = true
-            }
-          }
-        } header: {
-          Text("Quyền riêng tư & Dữ liệu cục bộ")
-        } footer: {
-          Text(
-            "Các trình quản lý mật khẩu (1Password, Bitwarden, Passwords, Keychain…) và ô Secure Input luôn bị loại trừ tự động."
-          )
+      Group {
+        switch selectedTab {
+        case .rules:
+          rulesTab
+        case .suggestions:
+          suggestionsTab(smart: $smart)
+        case .privacy:
+          privacyTab(smart: $smart)
         }
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .formStyle(.grouped)
-    .frame(minHeight: 380)
+    .frame(minHeight: 500, idealHeight: 540)
     .task {
       await smart.refresh()
+      if !hasSelectedInitialTab {
+        hasSelectedInitialTab = true
+        if smart.rules.isEmpty && !smart.suggestions.isEmpty {
+          selectedTab = .suggestions
+        }
+      }
     }
-    .sheet(isPresented: $showingAddRuleSheet) {
-      AddManualRuleSheet { triggerOut, triggerRaw, replacement, scope, prevWords in
+    .sheet(item: $editorTarget) { target in
+      RuleEditorSheet(existingRule: target.existingRule) {
+        triggerOut, triggerRaw, replacement, scope, prevWords in
         Task {
-          await smart.addManualRule(
-            triggerOutput: triggerOut,
-            triggerRaw: triggerRaw,
-            replacement: replacement,
-            category: .manual,
-            scope: scope,
-            requiredPreviousWords: prevWords
-          )
+          if let existing = target.existingRule {
+            let updated = SmartRule(
+              id: existing.id,
+              triggerOutput: triggerOut,
+              triggerRaw: triggerRaw,
+              replacement: replacement,
+              category: existing.category,
+              scope: scope,
+              requiredPreviousWords: prevWords,
+              isEnabled: existing.isEnabled,
+              createdAt: existing.createdAt,
+              appliedCount: existing.appliedCount,
+              undoCount: existing.undoCount
+            )
+            await smart.updateRule(updated)
+          } else {
+            await smart.addManualRule(
+              triggerOutput: triggerOut,
+              triggerRaw: triggerRaw,
+              replacement: replacement,
+              category: .manual,
+              scope: scope,
+              requiredPreviousWords: prevWords
+            )
+          }
+        }
+      }
+    }
+    .sheet(item: $importPayload) { payload in
+      ImportRulesSheet(
+        fileName: payload.fileName,
+        parseResult: payload.parseResult,
+        existingRules: smart.rules
+      ) { items, strategy in
+        Task {
+          let result = await smart.importRules(items, strategy: strategy)
+          showImportSuccessBanner(result: result)
         }
       }
     }
@@ -266,47 +258,795 @@ struct SmartSettingsView: View {
       Button("Hủy", role: .cancel) {}
     }
   }
+
+  // MARK: - Top Mode Header
+
+  @ViewBuilder
+  private func modeSelectorHeader(smart: Bindable<SmartTypingService>) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        SmartModeCard(
+          mode: .off,
+          icon: "power",
+          title: "Tắt",
+          subtitle: "Không học hay tự sửa",
+          isSelected: smart.wrappedValue.mode == .off
+        ) {
+          smart.wrappedValue.mode = .off
+        }
+
+        SmartModeCard(
+          mode: .learnOnly,
+          icon: "sparkles",
+          title: "Chỉ học",
+          subtitle: "Ghi nhận lỗi để gợi ý",
+          isSelected: smart.wrappedValue.mode == .learnOnly
+        ) {
+          smart.wrappedValue.mode = .learnOnly
+        }
+
+        SmartModeCard(
+          mode: .smartGlide,
+          icon: "wand.and.stars",
+          title: "Tự sửa",
+          subtitle: "Học + sửa sau Space",
+          isSelected: smart.wrappedValue.mode == .smartGlide
+        ) {
+          smart.wrappedValue.mode = .smartGlide
+        }
+      }
+
+      Group {
+        if smart.wrappedValue.mode == .smartGlide {
+          HStack(spacing: 8) {
+            Toggle(
+              "Tự sửa trượt nhịp dấu Telex sau Space",
+              isOn: smart.autoFixTelexToneOrder
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            Spacer()
+
+            HStack(spacing: 4) {
+              TelexExamplePill(text: "lfa → là")
+              TelexExamplePill(text: "thfi → thì")
+            }
+          }
+        } else {
+          Label(
+            "Lưu cục bộ trên máy · Không nhật ký gõ · Tắt ở ô mật khẩu · ⌫ hoàn tác trong 3s",
+            systemImage: "lock.shield"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        }
+      }
+      .animation(.snappy(duration: 0.2), value: smart.wrappedValue.mode)
+    }
+    .padding(16)
+    .background(.quaternary.opacity(0.28))
+  }
+
+  private var subTabBar: some View {
+    Picker("Mục cài đặt thông minh", selection: $selectedTab) {
+      Text(smart.rules.isEmpty ? "Từ thay thế" : "Từ thay thế (\(smart.rules.count))")
+        .tag(SmartSubTab.rules)
+      Text(smart.suggestions.isEmpty ? "Gợi ý" : "Gợi ý (\(smart.suggestions.count))")
+        .tag(SmartSubTab.suggestions)
+      Text("Riêng tư")
+        .tag(SmartSubTab.privacy)
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+  }
+
+  // MARK: - Sub-tab 1: Replacement Rules
+
+  private var rulesTab: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 8) {
+        if smart.mode != .smartGlide && !smart.rules.isEmpty {
+          HStack(spacing: 8) {
+            Image(systemName: "info.circle.fill")
+              .foregroundStyle(.orange)
+            Text("Chế độ «Tự sửa» đang tắt nên các từ thay thế chưa tự chạy.")
+              .font(.caption)
+            Spacer()
+            Button("Bật Tự sửa") {
+              smart.mode = .smartGlide
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
+
+        if let banner = feedbackBanner {
+          HStack(spacing: 8) {
+            Image(
+              systemName: banner.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+            )
+            .foregroundStyle(banner.isError ? .red : .green)
+
+            Text(banner.message)
+              .font(.caption)
+              .lineLimit(2)
+
+            Spacer()
+
+            if let revealURL = banner.revealURL {
+              Button("Hiện trong Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([revealURL])
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+            }
+
+            Button("Đóng thông báo", systemImage: "xmark") {
+              feedbackBanner = nil
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .background(
+            (banner.isError ? Color.red : Color.green).opacity(0.10),
+            in: RoundedRectangle(cornerRadius: 8)
+          )
+        }
+
+        // Toolbar
+        HStack(spacing: 8) {
+          HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+              .foregroundStyle(.secondary)
+              .font(.caption)
+            TextField("Tìm từ gõ hoặc thay thế…", text: $ruleSearchText)
+              .textFieldStyle(.plain)
+            if !ruleSearchText.isEmpty {
+              Button("Xóa tìm kiếm", systemImage: "xmark.circle.fill") {
+                ruleSearchText = ""
+              }
+              .labelStyle(.iconOnly)
+              .buttonStyle(.borderless)
+              .foregroundStyle(.secondary)
+            }
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 5)
+          .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+
+          Menu {
+            ForEach(SmartRuleFilter.allCases) { option in
+              Button {
+                ruleFilter = option
+              } label: {
+                if ruleFilter == option {
+                  Label(option.title, systemImage: "checkmark")
+                } else {
+                  Text(option.title)
+                }
+              }
+            }
+          } label: {
+            Label(
+              ruleFilter == .all ? "Lọc" : ruleFilter.title,
+              systemImage: "line.3.horizontal.decrease.circle"
+            )
+          }
+          .controlSize(.regular)
+
+          Button("Nhập…", systemImage: "square.and.arrow.down", action: beginImport)
+            .controlSize(.regular)
+
+          Menu {
+            Button("File JSON (.json) — đầy đủ cài đặt…") {
+              exportRules(format: .json)
+            }
+            Button("Văn bản (.txt) — chỉ cặp từ…") {
+              exportRules(format: .plainText)
+            }
+          } label: {
+            Label("Xuất", systemImage: "square.and.arrow.up")
+          }
+          .disabled(smart.rules.isEmpty)
+          .controlSize(.regular)
+
+          Button("Thêm", systemImage: "plus") {
+            editorTarget = .add
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.regular)
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 10)
+
+      Divider()
+
+      if smart.rules.isEmpty {
+        ContentUnavailableView {
+          Label("Chưa có từ thay thế nào", systemImage: "text.badge.plus")
+        } description: {
+          Text("Thêm cặp viết tắt, sửa lỗi gõ quen tay, hoặc nhập từ file JSON / văn bản.")
+        } actions: {
+          Button("Thêm từ thay thế") {
+            editorTarget = .add
+          }
+          .buttonStyle(.borderedProminent)
+
+          Button("Nhập từ file…", action: beginImport)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if filteredRules.isEmpty {
+        ContentUnavailableView {
+          Label("Không tìm thấy kết quả", systemImage: "magnifyingglass")
+        } description: {
+          Text("Không có từ thay thế nào khớp với bộ lọc hiện tại.")
+        } actions: {
+          Button("Xóa bộ lọc") {
+            ruleSearchText = ""
+            ruleFilter = .all
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List {
+          ForEach(filteredRules) { rule in
+            SmartRuleCardRow(
+              rule: rule,
+              onToggle: { Task { await smart.toggleRule(id: rule.id) } },
+              onEdit: { editorTarget = .edit(rule) },
+              onDelete: { Task { await smart.deleteRule(id: rule.id) } }
+            )
+          }
+        }
+        .listStyle(.inset(alternatesRowBackgrounds: true))
+
+        Divider()
+
+        HStack {
+          Text("Đang bật \(enabledRulesCount) / \(smart.rules.count) từ thay thế")
+          Spacer()
+          Text("Gõ xong bấm Space · ⌫ trong 3s để hoàn tác")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+      }
+    }
+  }
+
+  // MARK: - Sub-tab 2: Suggestions
+
+  @ViewBuilder
+  private func suggestionsTab(smart: Bindable<SmartTypingService>) -> some View {
+    if smart.wrappedValue.mode == .off
+      && smart.wrappedValue.suggestions.isEmpty
+      && smart.wrappedValue.stats.totalObserved == 0
+    {
+      ContentUnavailableView {
+        Label("Chế độ học đang tắt", systemImage: "sparkles")
+      } description: {
+        Text(
+          "Bật «Chỉ học» hoặc «Tự sửa» để Caffee nhận diện lỗi gõ lặp lại hoặc từ tiếng Anh bị gõ nhầm dấu."
+        )
+      } actions: {
+        Button("Bật Chỉ học") {
+          smart.wrappedValue.mode = .learnOnly
+        }
+        Button("Bật Tự sửa") {
+          smart.wrappedValue.mode = .smartGlide
+        }
+        .buttonStyle(.borderedProminent)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      VStack(spacing: 0) {
+        VStack(spacing: 10) {
+          HStack(spacing: 10) {
+            SmartStatTile(
+              title: "Phát hiện",
+              value: "\(smart.wrappedValue.stats.totalObserved)",
+              icon: "eye"
+            )
+            SmartStatTile(
+              title: "Chờ duyệt",
+              value: "\(smart.wrappedValue.stats.pendingSuggestions)",
+              icon: "tray.full"
+            )
+            SmartStatTile(
+              title: "Đang bật",
+              value: "\(smart.wrappedValue.stats.activeRulesCount)",
+              icon: "checkmark.circle"
+            )
+            SmartStatTile(
+              title: "Đã tự cứu",
+              value: "\(smart.wrappedValue.stats.totalAutoApplied)",
+              icon: "wand.and.stars"
+            )
+          }
+
+          HStack(spacing: 10) {
+            Picker("Nhóm gợi ý", selection: $categoryFilter) {
+              ForEach(SmartCategoryFilter.allCases) { filter in
+                Text(filter.title).tag(filter)
+              }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Picker("Khoảng thời gian", selection: smart.selectedWindow) {
+              ForEach(SmartTimeWindow.allCases) { window in
+                Text(window.title).tag(window)
+              }
+            }
+            .labelsHidden()
+            .frame(width: 110)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+
+        Divider()
+
+        if filteredSuggestions.isEmpty {
+          ContentUnavailableView {
+            Label("Chưa có gợi ý mới", systemImage: "sparkles")
+          } description: {
+            Text(
+              "Gợi ý xuất hiện trong \(smart.wrappedValue.selectedWindow.title.lowercased()) khi một lỗi gõ hoặc hủy dấu Anh–Việt lặp lại ít nhất 2 lần."
+            )
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          List {
+            ForEach(filteredSuggestions) { suggestion in
+              SuggestionCardRow(
+                suggestion: suggestion,
+                onApprove: { scope, prevWords in
+                  Task {
+                    await smart.wrappedValue.approveSuggestion(
+                      suggestion,
+                      scope: scope,
+                      requiredPreviousWords: prevWords
+                    )
+                  }
+                },
+                onDismiss: {
+                  Task { await smart.wrappedValue.dismissSuggestion(suggestion) }
+                }
+              )
+            }
+          }
+          .listStyle(.inset(alternatesRowBackgrounds: true))
+        }
+      }
+    }
+  }
+
+  // MARK: - Sub-tab 3: Privacy & Local Storage
+
+  @ViewBuilder
+  private func privacyTab(smart: Bindable<SmartTypingService>) -> some View {
+    Form {
+      Section {
+        Picker("Tự xóa dữ liệu học sau", selection: smart.retentionDays) {
+          ForEach(SmartTimeWindow.allCases) { window in
+            Text(window.title).tag(window.rawValue)
+          }
+        }
+
+        LabeledContent("Dung lượng dữ liệu cục bộ") {
+          HStack(spacing: 10) {
+            Text(
+              ByteCountFormatter.string(
+                fromByteCount: smart.wrappedValue.stats.databaseSizeBytes,
+                countStyle: .file
+              )
+            )
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+
+            Button("Xem dữ liệu…") {
+              Task {
+                await smart.wrappedValue.loadRawBuckets()
+                showingVaultSheet = true
+              }
+            }
+            .controlSize(.small)
+          }
+        }
+      } header: {
+        Text("Lưu trữ & tự dọn dẹp")
+      }
+
+      Section {
+        if smart.wrappedValue.excludedApps.isEmpty {
+          Text("Chưa loại trừ ứng dụng nào thêm.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else {
+          ForEach(Array(smart.wrappedValue.excludedApps).sorted(), id: \.self) { bundleId in
+            HStack {
+              Image(nsImage: AppInfo.icon(for: bundleId))
+                .resizable()
+                .frame(width: 18, height: 18)
+              Text(AppInfo.name(for: bundleId))
+              Spacer()
+              Button("Bỏ loại trừ", systemImage: "minus.circle") {
+                smart.wrappedValue.removeExcludedApp(bundleId)
+              }
+              .labelStyle(.iconOnly)
+              .buttonStyle(.borderless)
+              .help("Cho phép học lại trong ứng dụng này")
+            }
+          }
+        }
+
+        Menu("Thêm ứng dụng loại trừ…") {
+          if runningAppsNotExcluded.isEmpty {
+            Text("Không còn ứng dụng đang chạy nào")
+          } else {
+            ForEach(runningAppsNotExcluded, id: \.self) { bundleId in
+              Button(AppInfo.name(for: bundleId)) {
+                smart.wrappedValue.addExcludedApp(bundleId)
+              }
+            }
+          }
+        }
+      } header: {
+        Text("Ứng dụng loại trừ")
+      } footer: {
+        Text(
+          "Các trình quản lý mật khẩu (1Password, Bitwarden, Passwords, Keychain…) và ô Secure Input luôn bị loại trừ tự động."
+        )
+      }
+
+      Section {
+        HStack {
+          Button("Xóa lịch sử học", role: .destructive) {
+            showingWipeObservationsConfirm = true
+          }
+          Spacer()
+          Button("Xóa toàn bộ", role: .destructive) {
+            showingWipeAllConfirm = true
+          }
+        }
+      } header: {
+        Text("Xóa dữ liệu")
+      } footer: {
+        Text("«Xóa lịch sử học» giữ lại danh sách từ thay thế của bạn.")
+      }
+    }
+    .formStyle(.grouped)
+  }
+
+  // MARK: - Import & Export Actions
+
+  private func beginImport() {
+    let panel = NSOpenPanel()
+    panel.title = "Nhập từ thay thế"
+    panel.prompt = "Chọn file"
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    panel.allowedContentTypes = [.json, .plainText, .commaSeparatedText, .tabSeparatedText]
+
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+
+    do {
+      let data = try Data(contentsOf: url)
+      let parsed = try SmartRulesCodec.decode(data, fileExtension: url.pathExtension)
+      feedbackBanner = nil
+      importPayload = ImportRulesPayload(fileName: url.lastPathComponent, parseResult: parsed)
+    } catch {
+      feedbackBanner = FeedbackBannerState(
+        message: "Không nhập được «\(url.lastPathComponent)»: \(error.localizedDescription)",
+        isError: true,
+        revealURL: nil
+      )
+    }
+  }
+
+  private func exportRules(format: SmartRulesExportFormat) {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd"
+    let dateStamp = formatter.string(from: Date())
+
+    let panel = NSSavePanel()
+    panel.title = "Xuất danh sách từ thay thế"
+    panel.nameFieldStringValue = "caffee-rules-\(dateStamp).\(format.fileExtension)"
+    panel.allowedContentTypes = [format.contentType]
+
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+
+    do {
+      let data = try smart.exportRulesData(format: format)
+      try data.write(to: url, options: .atomic)
+      feedbackBanner = FeedbackBannerState(
+        message: "Đã xuất \(smart.rules.count) từ thay thế ra «\(url.lastPathComponent)».",
+        isError: false,
+        revealURL: url
+      )
+    } catch {
+      feedbackBanner = FeedbackBannerState(
+        message: "Không xuất được file: \(error.localizedDescription)",
+        isError: true,
+        revealURL: nil
+      )
+    }
+  }
+
+  private func showImportSuccessBanner(result: SmartRulesImportResult) {
+    var parts: [String] = []
+    if result.replacedPreviousCount > 0 {
+      parts.append("đã thay thế danh sách cũ bằng \(result.added) từ")
+    } else {
+      if result.added > 0 { parts.append("thêm \(result.added)") }
+      if result.updated > 0 { parts.append("cập nhật \(result.updated)") }
+      if result.skipped > 0 { parts.append("bỏ qua \(result.skipped) trùng") }
+    }
+    let summary = parts.isEmpty ? "không có thay đổi" : parts.joined(separator: ", ")
+    feedbackBanner = FeedbackBannerState(
+      message: "Nhập hoàn tất: \(summary).",
+      isError: false,
+      revealURL: nil
+    )
+  }
+}
+
+// MARK: - Subviews
+
+private struct SmartModeCard: View {
+  let mode: SmartLearningMode
+  let icon: String
+  let title: String
+  let subtitle: String
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Image(systemName: icon)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+          Spacer()
+          if isSelected {
+            Image(systemName: "checkmark.circle.fill")
+              .font(.subheadline)
+              .foregroundStyle(.tint)
+          }
+        }
+
+        Text(title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.primary)
+
+        Text(subtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        isSelected ? AnyShapeStyle(.tint.opacity(0.10)) : AnyShapeStyle(.background),
+        in: RoundedRectangle(cornerRadius: 10)
+      )
+      .overlay {
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(
+            isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator.opacity(0.7)),
+            lineWidth: isSelected ? 1.5 : 1
+          )
+      }
+      .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+  }
+}
+
+private struct TelexExamplePill: View {
+  let text: String
+
+  var body: some View {
+    Text(text)
+      .font(.system(.caption2, design: .monospaced))
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(.quaternary, in: Capsule())
+  }
 }
 
 private struct SmartStatTile: View {
   let title: String
   let value: String
+  let icon: String
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(title)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 4) {
+        Image(systemName: icon)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        Text(title)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
       Text(value)
         .font(.title3.weight(.semibold))
         .monospacedDigit()
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(8)
-    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+    .padding(.horizontal, 10)
+    .padding(.vertical, 8)
+    .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
   }
 }
 
-private struct SuggestionRow: View {
+private struct RuleEnableToggle: View {
+  let isEnabled: Bool
+  let onToggle: () -> Void
+
+  @State private var checked: Bool
+
+  init(isEnabled: Bool, onToggle: @escaping () -> Void) {
+    self.isEnabled = isEnabled
+    self.onToggle = onToggle
+    _checked = State(initialValue: isEnabled)
+  }
+
+  var body: some View {
+    Toggle("Bật từ thay thế", isOn: $checked)
+      .toggleStyle(.switch)
+      .labelsHidden()
+      .controlSize(.mini)
+      .onChange(of: isEnabled) { _, newValue in
+        if checked != newValue { checked = newValue }
+      }
+      .onChange(of: checked) { _, newValue in
+        if newValue != isEnabled { onToggle() }
+      }
+  }
+}
+
+private struct SmartRuleCardRow: View {
+  let rule: SmartRule
+  let onToggle: () -> Void
+  let onEdit: () -> Void
+  let onDelete: () -> Void
+
+  private var scopeText: String {
+    switch rule.scope {
+    case .allApps:
+      return "Mọi app"
+    case .apps(let ids):
+      return ids.map { AppInfo.name(for: $0) }.sorted().joined(separator: ", ")
+    }
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      RuleEnableToggle(isEnabled: rule.isEnabled, onToggle: onToggle)
+
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 6) {
+          Text(rule.triggerOutput)
+            .font(.system(.body, design: .monospaced).weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+
+          if let raw = rule.triggerRaw, raw != rule.triggerOutput {
+            Text("phím: \(raw)")
+              .font(.system(.caption2, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 2)
+              .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+          }
+
+          Image(systemName: "arrow.right")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+          Text(rule.replacement)
+            .font(.body.weight(.semibold))
+        }
+        .opacity(rule.isEnabled ? 1.0 : 0.55)
+
+        HStack(spacing: 6) {
+          Text(rule.category.title)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(.tint.opacity(0.12), in: Capsule())
+
+          Text("· \(scopeText)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+
+          if !rule.requiredPreviousWords.isEmpty {
+            Text("· Sau: \(rule.requiredPreviousWords.sorted().joined(separator: ", "))")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+
+          if rule.appliedCount > 0 {
+            Text("· Dùng \(rule.appliedCount)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .monospacedDigit()
+          }
+
+          if rule.undoCount > 0 {
+            Text("· Hoàn tác \(rule.undoCount)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .monospacedDigit()
+          }
+        }
+      }
+
+      Spacer()
+
+      Button("Sửa luật", systemImage: "pencil", action: onEdit)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help("Chỉnh sửa từ thay thế này")
+
+      Button("Xóa luật", systemImage: "trash", role: .destructive, action: onDelete)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help("Xóa từ thay thế này")
+    }
+    .padding(.vertical, 4)
+  }
+}
+
+private struct SuggestionCardRow: View {
   let suggestion: CorrectionSuggestion
   let onApprove: (RuleScope, Set<String>) -> Void
   let onDismiss: () -> Void
 
-  private var triggerLabel: String {
-    if let raw = suggestion.triggerRaw, raw != suggestion.triggerOutput {
-      return "\(raw) (→ \(suggestion.triggerOutput))"
-    }
-    return suggestion.triggerOutput
-  }
-
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .center, spacing: 8) {
-        Text(triggerLabel)
-          .font(.system(.body, design: .monospaced))
+        Text(suggestion.triggerOutput)
+          .font(.system(.body, design: .monospaced).weight(.medium))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+
+        if let raw = suggestion.triggerRaw, raw != suggestion.triggerOutput {
+          Text("phím: \(raw)")
+            .font(.system(.caption2, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+        }
+
         Image(systemName: "arrow.right")
           .font(.caption)
           .foregroundStyle(.secondary)
+
         Text(suggestion.replacement)
           .font(.body.weight(.semibold))
 
@@ -333,7 +1073,7 @@ private struct SuggestionRow: View {
             }
           }
         } label: {
-          Text("Thêm")
+          Text("Duyệt")
         } primaryAction: {
           let defaultPrev: Set<String> =
             suggestion.category.isEngVi && !suggestion.topPreviousWords.isEmpty
@@ -347,6 +1087,7 @@ private struct SuggestionRow: View {
         Button("Bỏ qua", systemImage: "xmark", action: onDismiss)
           .labelStyle(.iconOnly)
           .buttonStyle(.borderless)
+          .foregroundStyle(.secondary)
           .help("Ẩn gợi ý này")
       }
 
@@ -374,174 +1115,6 @@ private struct SuggestionRow: View {
         }
       }
     }
-    .padding(.vertical, 2)
-  }
-}
-
-private struct SmartRuleRow: View {
-  let rule: SmartRule
-  let onToggle: () -> Void
-  let onDelete: () -> Void
-
-  private var scopeDescription: String {
-    var parts: [String] = []
-    switch rule.scope {
-    case .allApps:
-      parts.append("Mọi app")
-    case .apps(let ids):
-      parts.append(ids.map { AppInfo.name(for: $0) }.sorted().joined(separator: ", "))
-    }
-    if !rule.requiredPreviousWords.isEmpty {
-      parts.append("Sau: \(rule.requiredPreviousWords.sorted().joined(separator: ", "))")
-    }
-    parts.append("Đã cứu \(rule.appliedCount)")
-    if rule.undoCount > 0 {
-      parts.append("Hoàn tác \(rule.undoCount)")
-    }
-    return parts.joined(separator: " · ")
-  }
-
-  var body: some View {
-    HStack(spacing: 10) {
-      Toggle(
-        isOn: Binding(
-          get: { rule.isEnabled },
-          set: { _ in onToggle() }
-        )
-      ) {
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            if let raw = rule.triggerRaw, raw != rule.triggerOutput {
-              Text("\(rule.triggerOutput) (\(raw))")
-                .font(.system(.body, design: .monospaced))
-            } else {
-              Text(rule.triggerOutput)
-                .font(.system(.body, design: .monospaced))
-            }
-            Image(systemName: "arrow.right")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            Text(rule.replacement)
-              .font(.body.weight(.medium))
-          }
-          Text(scopeDescription)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      }
-
-      Button("Xóa luật", systemImage: "trash", role: .destructive, action: onDelete)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .help("Xóa luật này")
-    }
-    .padding(.vertical, 2)
-  }
-}
-
-private struct AddManualRuleSheet: View {
-  @Environment(\.dismiss) private var dismiss
-  @State private var triggerOutput = ""
-  @State private var triggerRaw = ""
-  @State private var replacement = ""
-  @State private var prevWordsText = ""
-
-  let onAdd: (String, String?, String, RuleScope, Set<String>) -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Text("Thêm luật tự sửa sau Space")
-        .font(.headline)
-
-      Form {
-        TextField("Chữ hiển thị trên màn hình (vd: fgox hoặc í)", text: $triggerOutput)
-        TextField("Phím gõ thô nếu có (tùy chọn, vd: is)", text: $triggerRaw)
-        TextField("Đổi thành (vd: gõ hoặc is)", text: $replacement)
-        TextField("Chỉ sửa sau các từ (tùy chọn, ngăn cách dấu phẩy)", text: $prevWordsText)
-      }
-      .formStyle(.grouped)
-
-      HStack {
-        Spacer()
-        Button("Hủy") { dismiss() }
-        Button("Lưu luật") {
-          let prev = Set(
-            prevWordsText
-              .split(separator: ",")
-              .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-              .filter { !$0.isEmpty }
-          )
-          onAdd(
-            triggerOutput,
-            triggerRaw.isEmpty ? nil : triggerRaw,
-            replacement,
-            .allApps,
-            prev
-          )
-          dismiss()
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(
-          triggerOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        )
-      }
-    }
-    .padding(16)
-    .frame(width: 440)
-  }
-}
-
-private struct SmartVaultInspectorSheet: View {
-  @Environment(\.dismiss) private var dismiss
-  let rows: [DailyBucketRow]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Dữ liệu học cục bộ (Daily Buckets)")
-            .font(.headline)
-          Text("Chỉ lưu bộ đếm theo ngày — không lưu giờ:phút hay nội dung văn bản bạn gõ.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        Spacer()
-        Button("Đóng") { dismiss() }
-      }
-
-      if rows.isEmpty {
-        Text("Kho dữ liệu đang trống.")
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        List(rows) { row in
-          HStack(spacing: 10) {
-            Text(row.dayBucket)
-              .font(.system(.caption, design: .monospaced))
-              .foregroundStyle(.secondary)
-            Text(row.triggerRaw ?? row.triggerOutput)
-              .font(.system(.caption, design: .monospaced))
-            Image(systemName: "arrow.right")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-            Text(row.replacement)
-              .font(.caption.weight(.semibold))
-            if let prev = row.previousWord {
-              Text("(sau: \(prev))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text("×\(row.count)")
-              .font(.system(.caption, design: .monospaced))
-              .foregroundStyle(.secondary)
-          }
-        }
-        .listStyle(.inset)
-      }
-    }
-    .padding(16)
-    .frame(width: 560, height: 380)
+    .padding(.vertical, 4)
   }
 }

@@ -19,7 +19,7 @@ Prerequisites already set up on this Mac: `Developer ID Application` cert in the
    ```bash
    scripts/release.sh --version X.Y.Z
    ```
-   - It archives, exports with Developer ID, notarizes + staples the app, builds and signs the DMG, notarizes + staples the DMG, then signs it for Sparkle. Output lands in `build/vX.Y.Z/`.
+   - It archives, exports with Developer ID, notarizes + staples the app, builds and signs the DMG, notarizes + staples the DMG, bundles `presets/caffee-rules-{telex,vni}.json` into `build/vX.Y.Z/` and `web/presets/`, then signs the DMG for Sparkle. Output lands in `build/vX.Y.Z/`.
    - Use `scripts/release.sh --dry-run` first when the user only wants to check that the build/export/DMG still work (no Apple submission, no Sparkle signature).
    - It refuses to run if `build/vX.Y.Z/` already exists; never delete that folder to get around it, ask the user.
    - If notarization is rejected, the script exits and writes the Apple log to `build/vX.Y.Z/notary-<app|dmg>-log.json`. Read it and report the issues; do not retry blindly.
@@ -78,6 +78,6 @@ Prerequisites already set up on this Mac: `Developer ID Application` cert in the
 9. **Summary and hand-off**
    - Show version, DMG path, sha256, and the files changed.
    - Do not commit, push, tag, create the GitHub release, or deploy `web/` unless the user asks. Remind them of the remaining manual steps:
-     - Upload `build/vX.Y.Z/Caffee-vX.Y.Z.dmg` to the GitHub release for tag `vX.Y.Z` (the appcast URL points there, so upload before deploying the web files).
-     - Deploy `web/`.
+     - Upload `build/vX.Y.Z/Caffee-vX.Y.Z.dmg`, `build/vX.Y.Z/caffee-rules-telex.json`, and `build/vX.Y.Z/caffee-rules-vni.json` to the GitHub release for tag `vX.Y.Z` (the appcast URL points there, so upload before deploying the web files).
+     - Deploy `web/` (including `web/presets/`).
      - Commit as `release vX.Y.Z` (project convention).

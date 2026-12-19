@@ -69,6 +69,8 @@
 		CAFF5000000000000000001B /* SmartTypingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF5000000000000000001A /* SmartTypingService.swift */; };
 		CAFF5000000000000000001D /* SmartSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF5000000000000000001C /* SmartSettingsView.swift */; };
 		CAFF5000000000000000001F /* SmartTypingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF5000000000000000001E /* SmartTypingTests.swift */; };
+		CAFF50000000000000000021 /* SmartRulesCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000020 /* SmartRulesCodec.swift */; };
+		CAFF50000000000000000023 /* SmartRuleSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFF50000000000000000022 /* SmartRuleSheets.swift */; };
 		D023296453981158443145D7 /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DDB48786C89C5DA9D5EBBF6 /* EngineTests.swift */; };
 		F741A4540DFF60DFF3DB9CA3 /* KeyEventPoster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F235886E0CCED2167E1FCFD /* KeyEventPoster.swift */; };
 		FE31F8B11BF8C1056B4EEE7C /* TelexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82422936B3F41B480AF9A79C /* TelexTests.swift */; };
@@ -155,6 +157,8 @@
 		CAFF5000000000000000001A /* SmartTypingService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartTypingService.swift; sourceTree = "<group>"; };
 		CAFF5000000000000000001C /* SmartSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartSettingsView.swift; sourceTree = "<group>"; };
 		CAFF5000000000000000001E /* SmartTypingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartTypingTests.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000020 /* SmartRulesCodec.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartRulesCodec.swift; sourceTree = "<group>"; };
+		CAFF50000000000000000022 /* SmartRuleSheets.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmartRuleSheets.swift; sourceTree = "<group>"; };
 		D5E5B74BEE2412E11D6D867A /* RegressionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RegressionTests.swift; sourceTree = "<group>"; };
 		DD450FF086962C0F505A22F5 /* SecureInputInfo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SecureInputInfo.swift; sourceTree = "<group>"; };
 		E5862125285EF4E67002B2FE /* AdvancedSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AdvancedSettingsView.swift; sourceTree = "<group>"; };
@@ -336,6 +340,7 @@
 				C74B56D183C1CE33DDBCC6C8 /* SecureInputHelpPanel.swift */,
 				48C3A9DB65F226617CC1A88B /* AppsSettingsView.swift */,
 				CAFF5000000000000000001C /* SmartSettingsView.swift */,
+				CAFF50000000000000000022 /* SmartRuleSheets.swift */,
 				E5862125285EF4E67002B2FE /* AdvancedSettingsView.swift */,
 			);
 			path = View;
@@ -350,6 +355,7 @@
 				CAFF50000000000000000016 /* SmartRuleEngine.swift */,
 				CAFF50000000000000000018 /* SmartLearningStore.swift */,
 				CAFF5000000000000000001A /* SmartTypingService.swift */,
+				CAFF50000000000000000020 /* SmartRulesCodec.swift */,
 			);
 			path = Smart;
 			sourceTree = "<group>";
@@ -584,6 +590,8 @@
 				CAFF50000000000000000019 /* SmartLearningStore.swift in Sources */,
 				CAFF5000000000000000001B /* SmartTypingService.swift in Sources */,
 				CAFF5000000000000000001D /* SmartSettingsView.swift in Sources */,
+				CAFF50000000000000000021 /* SmartRulesCodec.swift in Sources */,
+				CAFF50000000000000000023 /* SmartRuleSheets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -760,7 +768,7 @@
 				CODE_SIGN_ENTITLEMENTS = Caffee/Caffee.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 13301;
+				CURRENT_PROJECT_VERSION = 13302;
 				DEVELOPMENT_ASSET_PATHS = "\"Caffee/Preview Content\"";
 				DEVELOPMENT_TEAM = TFVP2N5B96;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -775,7 +783,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.33.1;
+				MARKETING_VERSION = 1.33.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.khanhicetea.Caffee.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -793,7 +801,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 13301;
+				CURRENT_PROJECT_VERSION = 13302;
 				DEVELOPMENT_ASSET_PATHS = "\"Caffee/Preview Content\"";
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = TFVP2N5B96;
@@ -809,7 +817,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.33.1;
+				MARKETING_VERSION = 1.33.2;
 				"MTL_ENABLE_DEBUG_INFO[sdk=macosx*]" = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = com.khanhicetea.Caffee;
 				PRODUCT_NAME = "$(TARGET_NAME)";

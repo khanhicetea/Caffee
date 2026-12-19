@@ -362,7 +362,6 @@ final class SmartTypingService {
   ) async {
     let trimmedTrigger = triggerOutput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let trimmedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
     guard !trimmedTrigger.isEmpty, !trimmedReplacement.isEmpty else { return }
 
     let cleanedRaw = triggerRaw?
@@ -396,9 +395,59 @@ final class SmartTypingService {
     await refresh()
   }
 
+  func updateRule(_ rule: SmartRule) async {
+    let trimmedTrigger = rule.triggerOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let trimmedReplacement = rule.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedTrigger.isEmpty, !trimmedReplacement.isEmpty else { return }
+
+    let cleanedRaw = rule.triggerRaw?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let cleanedPrev = Set(
+      rule.requiredPreviousWords
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .filter { !$0.isEmpty }
+    )
+    let sanitized = SmartRule(
+      id: rule.id,
+      triggerOutput: trimmedTrigger,
+      triggerRaw: (cleanedRaw?.isEmpty == false) ? cleanedRaw : nil,
+      replacement: trimmedReplacement,
+      category: rule.category,
+      scope: rule.scope,
+      requiredPreviousWords: cleanedPrev,
+      isEnabled: rule.isEnabled,
+      createdAt: rule.createdAt,
+      appliedCount: rule.appliedCount,
+      undoCount: rule.undoCount
+    )
+    await store.saveRule(sanitized)
+    await refresh()
+  }
+
   func deleteRule(id: UUID) async {
     await store.deleteRule(id: id)
     await refresh()
+  }
+
+  func exportRulesData(format: SmartRulesExportFormat) throws -> Data {
+    try SmartRulesCodec.encode(rules, format: format)
+  }
+
+  @discardableResult
+  func importRules(
+    _ items: [ExportedSmartRule],
+    strategy: SmartRulesImportStrategy
+  ) async -> SmartRulesImportResult {
+    let merged = SmartRulesCodec.merge(imported: items, into: rules, strategy: strategy)
+    if strategy == .replaceAll {
+      await store.replaceAllRules(merged.finalRules)
+    } else if !merged.toUpsert.isEmpty {
+      await store.saveRules(merged.toUpsert)
+    }
+    await refresh()
+    return merged.result
   }
 
   func loadRawBuckets() async {

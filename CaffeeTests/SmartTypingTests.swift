@@ -621,4 +621,390 @@ final class SmartTypingTests: XCTestCase {
     XCTAssertEqual(buckets.first?.triggerOutput, "lfa")
     XCTAssertEqual(buckets.first?.replacement, "là")
   }
+
+  // MARK: - 7. Replacement Rules Import / Export & Editing
+
+  func testSmartRulesJSONExportAndImportRoundTrip() throws {
+    let refDate = Date(timeIntervalSince1970: 1_795_100_000)
+    let rules = [
+      SmartRule(
+        id: UUID(),
+        triggerOutput: "hcm",
+        triggerRaw: nil,
+        replacement: "TP.HCM",
+        category: .manual,
+        scope: .allApps,
+        requiredPreviousWords: [],
+        isEnabled: true,
+        createdAt: refDate,
+        appliedCount: 12,
+        undoCount: 1
+      ),
+      SmartRule(
+        id: UUID(),
+        triggerOutput: "í",
+        triggerRaw: "is",
+        replacement: "is",
+        category: .engViCancel,
+        scope: .apps(["com.microsoft.VSCode", "com.apple.Terminal"]),
+        requiredPreviousWords: ["this", "that"],
+        isEnabled: false,
+        createdAt: refDate.addingTimeInterval(-60),
+        appliedCount: 5,
+        undoCount: 0
+      ),
+      SmartRule(
+        id: UUID(),
+        triggerOutput: "macos",
+        triggerRaw: nil,
+        replacement: "macOS",
+        category: .manual,
+        scope: .allApps,
+        requiredPreviousWords: [],
+        isEnabled: true,
+        createdAt: refDate.addingTimeInterval(-120),
+        appliedCount: 0,
+        undoCount: 0
+      ),
+    ]
+
+    let data = try SmartRulesCodec.encode(rules, format: .json, exportedAt: refDate)
+    let parsed = try SmartRulesCodec.decode(data, fileExtension: "json")
+
+    XCTAssertEqual(parsed.format, .json)
+    XCTAssertEqual(parsed.invalidLineCount, 0)
+    XCTAssertEqual(parsed.rules.count, 3)
+
+    let first = parsed.rules[0]
+    XCTAssertEqual(first.trigger, "hcm")
+    XCTAssertEqual(first.replacement, "TP.HCM")
+    XCTAssertEqual(first.resolvedCategory, .manual)
+    XCTAssertEqual(first.resolvedScope, .allApps)
+    XCTAssertTrue(first.resolvedEnabled)
+
+    let second = parsed.rules[1]
+    XCTAssertEqual(second.trigger, "í")
+    XCTAssertEqual(second.triggerRaw, "is")
+    XCTAssertEqual(second.replacement, "is")
+    XCTAssertEqual(second.resolvedCategory, .engViCancel)
+    XCTAssertEqual(second.resolvedScope, .apps(["com.microsoft.VSCode", "com.apple.Terminal"]))
+    XCTAssertEqual(second.resolvedPreviousWords, ["this", "that"])
+    XCTAssertFalse(second.resolvedEnabled)
+
+    let third = parsed.rules[2]
+    XCTAssertEqual(third.replacement, "macOS")
+  }
+
+  func testSmartRulesFlexibleJSONAndPlainTextImport() throws {
+    // 1. Plain JSON array
+    let arrayJSON = Data(
+      """
+      [
+        {"trigger": "dc", "replacement": "được"},
+        {"trigger": "  ", "replacement": "invalid"}
+      ]
+      """.utf8)
+    let arrayParsed = try SmartRulesCodec.decode(arrayJSON)
+    XCTAssertEqual(arrayParsed.format, .json)
+    XCTAssertEqual(arrayParsed.invalidLineCount, 1)
+    XCTAssertEqual(arrayParsed.rules.map(\.trigger), ["dc"])
+    XCTAssertEqual(arrayParsed.rules.map(\.replacement), ["được"])
+
+    // 2. Key-value JSON dictionary
+    let dictJSON = Data(#"{"ko": "không", "tphcm": "TP.HCM"}"#.utf8)
+    let dictParsed = try SmartRulesCodec.decode(dictJSON)
+    XCTAssertEqual(dictParsed.format, .json)
+    XCTAssertEqual(dictParsed.rules.map(\.trigger), ["ko", "tphcm"])
+    XCTAssertEqual(dictParsed.rules.map(\.replacement), ["không", "TP.HCM"])
+
+    // 3. Plain text / TSV / CSV with UTF-8 BOM, comments, header, quotes, invalid lines, duplicates
+    let textContent =
+      "\u{FEFF}"
+        + """
+        # Comment line
+        // Another comment
+        trigger\treplacement
+        dc\tđược
+        ko = không
+        url: https://caffee.vn
+        "hcm","TP.HCM ""Sài Gòn"\""
+        brokenlinewithoutdelimiter
+        dc\tđược luôn
+        """
+    let textParsed = try SmartRulesCodec.decode(Data(textContent.utf8), fileExtension: "txt")
+    XCTAssertEqual(textParsed.format, .plainText)
+    XCTAssertEqual(textParsed.invalidLineCount, 1)
+    XCTAssertEqual(textParsed.rules.count, 4)
+    XCTAssertEqual(textParsed.rules[0].trigger, "dc")
+    XCTAssertEqual(textParsed.rules[0].replacement, "được luôn")
+    XCTAssertEqual(textParsed.rules[1].trigger, "ko")
+    XCTAssertEqual(textParsed.rules[1].replacement, "không")
+    XCTAssertEqual(textParsed.rules[2].trigger, "url")
+    XCTAssertEqual(textParsed.rules[2].replacement, "https://caffee.vn")
+    XCTAssertEqual(textParsed.rules[3].trigger, "hcm")
+    XCTAssertEqual(textParsed.rules[3].replacement, #"TP.HCM "Sài Gòn""#)
+
+    // 4. Plain text export round-trip
+    let sampleRules = textParsed.rules.map { $0.toSmartRule() }
+    let exportedTxt = try SmartRulesCodec.encode(sampleRules, format: .plainText)
+    let reParsed = try SmartRulesCodec.decode(exportedTxt, fileExtension: "txt")
+    XCTAssertEqual(reParsed.rules.map(\.trigger), ["dc", "ko", "url", "hcm"])
+    XCTAssertEqual(
+      reParsed.rules.map(\.replacement),
+      ["được luôn", "không", "https://caffee.vn", #"TP.HCM "Sài Gòn""#]
+    )
+  }
+
+  @MainActor
+  func testSmartRulesMergeStrategiesAndServicePersistence() async throws {
+    let savedMode = Defaults[.smartLearningMode]
+    let savedRetention = Defaults[.smartRetentionDays]
+    let savedExcluded = Defaults[.smartExcludedApps]
+    let savedFixTelex = Defaults[.smartFixTelexToneOrder]
+    defer {
+      Defaults[.smartLearningMode] = savedMode
+      Defaults[.smartRetentionDays] = savedRetention
+      Defaults[.smartExcludedApps] = savedExcluded
+      Defaults[.smartFixTelexToneOrder] = savedFixTelex
+    }
+
+    let dbURL = tempDir.appendingPathComponent("import-export.sqlite")
+    let store = SmartLearningStore(databaseURL: dbURL)
+    let service = SmartTypingService(store: store)
+
+    let existingId = UUID()
+    let existing = SmartRule(
+      id: existingId,
+      triggerOutput: "dc",
+      triggerRaw: nil,
+      replacement: "được",
+      category: .manual,
+      scope: .allApps,
+      requiredPreviousWords: [],
+      isEnabled: true,
+      createdAt: Date(timeIntervalSince1970: 1_795_000_000),
+      appliedCount: 9,
+      undoCount: 1
+    )
+    await store.saveRule(existing)
+    await service.refresh()
+
+    let incoming = [
+      ExportedSmartRule(trigger: "dc", replacement: "được nhé", enabled: false),
+      ExportedSmartRule(trigger: "macos", replacement: "macOS"),
+    ]
+
+    // 1. Merge keeping existing
+    let skipResult = await service.importRules(incoming, strategy: .mergeSkipExisting)
+    XCTAssertEqual(
+      skipResult, SmartRulesImportResult(added: 1, updated: 0, skipped: 1, replacedPreviousCount: 0)
+    )
+    XCTAssertEqual(service.rules.first { $0.triggerOutput == "dc" }?.replacement, "được")
+    XCTAssertEqual(service.rules.first { $0.triggerOutput == "macos" }?.replacement, "macOS")
+
+    // 2. Merge overwriting existing preserves ID and appliedCount
+    let overwriteResult = await service.importRules(incoming, strategy: .mergeOverwriteExisting)
+    XCTAssertEqual(
+      overwriteResult,
+      SmartRulesImportResult(added: 0, updated: 1, skipped: 1, replacedPreviousCount: 0)
+    )
+    let updatedDc = service.rules.first { $0.triggerOutput == "dc" }
+    XCTAssertEqual(updatedDc?.id, existingId)
+    XCTAssertEqual(updatedDc?.appliedCount, 9)
+    XCTAssertEqual(updatedDc?.replacement, "được nhé")
+    XCTAssertEqual(updatedDc?.isEnabled, false)
+
+    // 3. Edit rule preserves mixed case replacement in SQLite
+    if var macRule = service.rules.first(where: { $0.triggerOutput == "macos" }) {
+      macRule = SmartRule(
+        id: macRule.id,
+        triggerOutput: "macos",
+        triggerRaw: nil,
+        replacement: "macOS Sequoia",
+        category: macRule.category,
+        scope: .apps(["com.apple.Notes"]),
+        requiredPreviousWords: ["use"],
+        isEnabled: true,
+        createdAt: macRule.createdAt,
+        appliedCount: macRule.appliedCount,
+        undoCount: macRule.undoCount
+      )
+      await service.updateRule(macRule)
+    }
+    XCTAssertEqual(
+      service.rules.first { $0.triggerOutput == "macos" }?.replacement, "macOS Sequoia")
+
+    // 4. Export from service and replace all
+    let exportedJSON = try service.exportRulesData(format: .json)
+    let decodedBack = try SmartRulesCodec.decode(exportedJSON, fileExtension: "json")
+    XCTAssertEqual(decodedBack.rules.count, 2)
+
+    let replaceResult = await service.importRules(
+      [ExportedSmartRule(trigger: "tphcm", replacement: "TP.HCM")],
+      strategy: .replaceAll
+    )
+    XCTAssertEqual(
+      replaceResult,
+      SmartRulesImportResult(added: 1, updated: 0, skipped: 0, replacedPreviousCount: 2)
+    )
+    XCTAssertEqual(service.rules.count, 1)
+    XCTAssertEqual(service.rules.first?.triggerOutput, "tphcm")
+    XCTAssertEqual(service.rules.first?.replacement, "TP.HCM")
+  }
+
+  // MARK: - 8. Predefined Telex & VNI Preset Validation & Deduplication
+
+  func testPredefinedTelexAndVNIPresetFilesAreValidAndSafe() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+
+    let commonEnglishWords: Set<String> = [
+      "is", "as", "us", "or", "of", "if", "for", "far", "fur", "fix", "fox", "was", "war", "wax",
+      "jar", "from", "flag", "file", "json", "text", "next", "class", "string", "this", "that",
+      "with", "have", "will", "what", "when", "where", "which", "who", "how", "why", "all",
+      "one", "two", "can", "not", "but", "are", "you", "the", "and", "out", "use", "get", "set",
+      "new", "old", "big", "run", "log", "map", "app", "mac", "code", "test", "git", "ssh",
+    ]
+
+    func replayOutput(_ input: String, method: TypingMethods) -> String {
+      var buffer = WordBuffer()
+      buffer.config = EngineConfig(allowForeignConsonants: true)
+      let engine: TypingMethod = method == .telex ? Telex() : VNI()
+      for ch in input {
+        buffer.push(char: ch, engine: engine)
+      }
+      return buffer.transformed
+    }
+
+    let cases: [(name: String, method: TypingMethods)] = [
+      ("caffee-rules-telex.json", .telex),
+      ("caffee-rules-vni.json", .vni),
+    ]
+
+    for entry in cases {
+      let presetURL = repoRoot.appendingPathComponent("presets").appendingPathComponent(entry.name)
+      let webURL =
+        repoRoot.appendingPathComponent("web/presets").appendingPathComponent(entry.name)
+
+      let data = try Data(contentsOf: presetURL)
+      let webData = try Data(contentsOf: webURL)
+      XCTAssertEqual(
+        data, webData, "web/presets/\(entry.name) out of sync with presets/\(entry.name)")
+
+      let parsed = try SmartRulesCodec.decode(data, fileExtension: "json")
+      XCTAssertEqual(parsed.format, .json)
+      XCTAssertEqual(parsed.invalidLineCount, 0, "\(entry.name) has invalid rules")
+      XCTAssertEqual(parsed.duplicateCount, 0, "\(entry.name) has duplicate rules")
+      XCTAssertTrue(
+        (100...10_000).contains(parsed.rules.count),
+        "\(entry.name) rule count \(parsed.rules.count) outside 100...10000"
+      )
+
+      for rule in parsed.rules {
+        XCTAssertEqual(rule.trigger, rule.trigger.precomposedStringWithCanonicalMapping)
+        XCTAssertEqual(rule.replacement, rule.replacement.precomposedStringWithCanonicalMapping)
+        XCTAssertNotEqual(rule.trigger, rule.replacement.lowercased())
+
+        if rule.resolvedCategory == .engViCancel {
+          let raw = try XCTUnwrap(
+            rule.triggerRaw, "\(entry.name): engViCancel missing triggerRaw for \(rule.trigger)")
+          XCTAssertEqual(
+            replayOutput(raw, method: entry.method).lowercased(),
+            rule.trigger,
+            "\(entry.name): raw '\(raw)' did not produce '\(rule.trigger)'"
+          )
+          if TypoClassifier.isAmbiguousWord(
+            rule.trigger, config: EngineConfig(allowForeignConsonants: false)
+          ) {
+            XCTAssertFalse(
+              rule.resolvedPreviousWords.isEmpty,
+              "\(entry.name): ambiguous Eng-Vi trigger '\(rule.trigger)' must require previousWords"
+            )
+          }
+        } else {
+          XCTAssertFalse(
+            TypoClassifier.isAmbiguousWord(
+              rule.trigger, config: EngineConfig(allowForeignConsonants: false)
+            ),
+            "\(entry.name): trigger '\(rule.trigger)' looks like valid Vietnamese syllable"
+          )
+          XCTAssertFalse(
+            commonEnglishWords.contains(rule.trigger),
+            "\(entry.name): trigger '\(rule.trigger)' collides with English word"
+          )
+          if rule.trigger.allSatisfy(\.isASCII) {
+            XCTAssertEqual(
+              replayOutput(rule.trigger, method: entry.method).lowercased(),
+              rule.trigger,
+              "\(entry.name): ASCII trigger '\(rule.trigger)' is transformed by \(entry.method)"
+            )
+          }
+        }
+      }
+    }
+  }
+
+  @MainActor
+  func testImportingPresetFilesDeduplicatesCleanly() async throws {
+    let savedMode = Defaults[.smartLearningMode]
+    let savedRetention = Defaults[.smartRetentionDays]
+    let savedExcluded = Defaults[.smartExcludedApps]
+    let savedFixTelex = Defaults[.smartFixTelexToneOrder]
+    defer {
+      Defaults[.smartLearningMode] = savedMode
+      Defaults[.smartRetentionDays] = savedRetention
+      Defaults[.smartExcludedApps] = savedExcluded
+      Defaults[.smartFixTelexToneOrder] = savedFixTelex
+    }
+
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+
+    let telexData = try Data(
+      contentsOf: repoRoot.appendingPathComponent("presets/caffee-rules-telex.json")
+    )
+    let vniData = try Data(
+      contentsOf: repoRoot.appendingPathComponent("presets/caffee-rules-vni.json")
+    )
+
+    let telexParsed = try SmartRulesCodec.decode(telexData, fileExtension: "json")
+    let vniParsed = try SmartRulesCodec.decode(vniData, fileExtension: "json")
+
+    let store = SmartLearningStore(databaseURL: tempDir.appendingPathComponent("presets.sqlite"))
+    let service = SmartTypingService(store: store)
+
+    // 1. First Telex import adds all rules
+    let firstImport = await service.importRules(telexParsed.rules, strategy: .mergeSkipExisting)
+    XCTAssertEqual(firstImport.added, telexParsed.rules.count)
+    XCTAssertEqual(firstImport.skipped, 0)
+
+    // 2. Re-importing Telex skips all as duplicates
+    let secondImport = await service.importRules(telexParsed.rules, strategy: .mergeSkipExisting)
+    XCTAssertEqual(secondImport.added, 0)
+    XCTAssertEqual(secondImport.updated, 0)
+    XCTAssertEqual(secondImport.skipped, telexParsed.rules.count)
+
+    // 3. Importing VNI skips shared rules and adds only unique VNI rules
+    let telexKeys = Set(telexParsed.rules.map(\.id))
+    let expectedShared = vniParsed.rules.filter { telexKeys.contains($0.id) }.count
+    let expectedAdded = vniParsed.rules.count - expectedShared
+    XCTAssertGreaterThan(expectedShared, 0)
+    XCTAssertGreaterThan(expectedAdded, 0)
+
+    let vniImport = await service.importRules(vniParsed.rules, strategy: .mergeSkipExisting)
+    XCTAssertEqual(vniImport.added, expectedAdded)
+    XCTAssertEqual(vniImport.skipped, expectedShared)
+    XCTAssertEqual(service.rules.count, telexParsed.rules.count + expectedAdded)
+
+    // 4. NFD decomposed duplicate matches NFC rule already in store
+    let nfdDuplicate = ExportedSmartRule(
+      trigger: "cũgn".decomposedStringWithCanonicalMapping,
+      replacement: "cũng"
+    )
+    let nfdImport = await service.importRules([nfdDuplicate], strategy: .mergeSkipExisting)
+    XCTAssertEqual(nfdImport.added, 0)
+    XCTAssertEqual(nfdImport.skipped, 1)
+  }
 }

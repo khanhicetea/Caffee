@@ -284,6 +284,32 @@ actor SmartLearningStore {
 
   func saveRule(_ rule: SmartRule) {
     guard openIfNeeded() else { return }
+    upsertRuleStatement(rule)
+  }
+
+  func saveRules(_ rules: [SmartRule]) {
+    guard !rules.isEmpty, openIfNeeded() else { return }
+    guard execResult("BEGIN IMMEDIATE;") == SQLITE_OK else { return }
+    for rule in rules {
+      upsertRuleStatement(rule)
+    }
+    _ = execResult("COMMIT;")
+  }
+
+  func replaceAllRules(_ rules: [SmartRule]) {
+    guard openIfNeeded() else { return }
+    guard execResult("BEGIN IMMEDIATE;") == SQLITE_OK else { return }
+    if execResult("DELETE FROM approved_rules;") != SQLITE_OK {
+      _ = execResult("ROLLBACK;")
+      return
+    }
+    for rule in rules {
+      upsertRuleStatement(rule)
+    }
+    _ = execResult("COMMIT;")
+  }
+
+  private func upsertRuleStatement(_ rule: SmartRule) {
     let scopeJSON =
       (try? encoder.encode(rule.scope)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     let prevJSON =
@@ -315,7 +341,7 @@ actor SmartLearningStore {
     bindText(stmt, index: 1, value: rule.id.uuidString)
     bindText(stmt, index: 2, value: rule.triggerOutput.lowercased())
     bindText(stmt, index: 3, value: rule.triggerRaw?.lowercased() ?? "")
-    bindText(stmt, index: 4, value: rule.replacement.lowercased())
+    bindText(stmt, index: 4, value: rule.replacement)
     bindText(stmt, index: 5, value: rule.category.rawValue)
     bindText(stmt, index: 6, value: scopeJSON)
     bindText(stmt, index: 7, value: prevJSON)
@@ -518,8 +544,13 @@ actor SmartLearningStore {
   }
 
   private func exec(_ sql: String) {
-    guard let db else { return }
-    sqlite3_exec(db, sql, nil, nil, nil)
+    _ = execResult(sql)
+  }
+
+  @discardableResult
+  private func execResult(_ sql: String) -> Int32 {
+    guard let db else { return SQLITE_MISUSE }
+    return sqlite3_exec(db, sql, nil, nil, nil)
   }
 
   private func bindText(_ stmt: OpaquePointer?, index: Int32, value: String) {
