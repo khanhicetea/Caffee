@@ -239,4 +239,173 @@ final class InputProcessorTests: XCTestCase {
     processor.changeActiveApp("com.apple.Notes")
     XCTAssertTrue(processor.wordBuffer.keys.isEmpty)
   }
+
+  // MARK: - Phase 2: Commit-Time Restore & Multi-Word History
+
+  private func feedChar(_ ch: Character, to processor: InputProcessor) -> InputEventResult {
+    switch ch {
+    case " ": return processor.handleInputEvent(.keyCode(49))
+    case "\n": return processor.handleInputEvent(.keyCode(36))
+    case "\t": return processor.handleInputEvent(.keyCode(48))
+    case "<": return processor.handleInputEvent(.keyCode(51))
+    default:
+      var ev = KeyboardInputEvent.keyCode(0)
+      ev.character = ch
+      ev.resolvedFromSystem = true
+      return processor.handleInputEvent(ev)
+    }
+  }
+
+  func testCommitTimeRestoreEnterAndTabReturnPassThrough() {
+    let sender = MockReplacementSender()
+    let processor = InputProcessor(
+      method: .telex,
+      replacementSender: sender,
+      selectionDetector: MockSelectionDetector(hasSelection: false)
+    )
+    var screen: [Character] = []
+    func send(_ ch: Character) -> InputEventResult {
+      let before = sender.replacementCalls.count
+      let result = feedChar(ch, to: processor)
+      for call in sender.replacementCalls[before...] {
+        screen.removeLast(min(call.backspaceCount, screen.count))
+        screen.append(contentsOf: call.diffChars)
+      }
+      if result == .passThrough {
+        if ch == "<" { _ = screen.popLast() } else { screen.append(ch) }
+      }
+      return result
+    }
+
+    for ch in "user" { _ = send(ch) }
+    XCTAssertEqual(String(screen), "ủe")
+    XCTAssertEqual(send("\n"), .passThrough)
+    XCTAssertEqual(String(screen), "user\n")
+    XCTAssertNil(processor.lastAutoFix)
+    XCTAssertEqual(processor.wordBuffer.previousWord?.transformed, "user")
+    XCTAssertEqual(processor.wordBuffer.previousWord?.stopProcessing, true)
+
+    for ch in "root" { _ = send(ch) }
+    XCTAssertEqual(String(screen), "user\nrôt")
+    XCTAssertEqual(send("\t"), .passThrough)
+    XCTAssertEqual(String(screen), "user\nroot\t")
+    XCTAssertNil(processor.lastAutoFix)
+    XCTAssertEqual(processor.wordBuffer.previousWord?.transformed, "root")
+  }
+
+  func testCommitTimeRestoreOneTapBackspaceUndoWithin3Seconds() {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    let sender = MockReplacementSender()
+    let processor = InputProcessor(
+      method: .telex,
+      replacementSender: sender,
+      selectionDetector: MockSelectionDetector(hasSelection: false)
+    )
+    processor.clock = { now }
+    var screen: [Character] = []
+
+    func send(_ ch: Character) -> InputEventResult {
+      let before = sender.replacementCalls.count
+      let result = feedChar(ch, to: processor)
+      for call in sender.replacementCalls[before...] {
+        screen.removeLast(min(call.backspaceCount, screen.count))
+        screen.append(contentsOf: call.diffChars)
+      }
+      if result == .passThrough {
+        if ch == "<" { _ = screen.popLast() } else { screen.append(ch) }
+      }
+      return result
+    }
+
+    // 1. Space triggers commit-time restore (`ủe` -> `user `), 1-tap Backspace within 3s reverts to `ủe `
+    for ch in "user" { _ = send(ch) }
+    XCTAssertEqual(String(screen), "ủe")
+    XCTAssertEqual(send(" "), .handled)
+    XCTAssertEqual(String(screen), "user ")
+    XCTAssertNotNil(processor.lastAutoFix)
+    XCTAssertNil(processor.lastAutoFix?.ruleId)
+
+    now.addTimeInterval(1.0)
+    XCTAssertEqual(send("<"), .handled)
+    XCTAssertEqual(String(screen), "ủe ")
+    XCTAssertNil(processor.lastAutoFix)
+    XCTAssertEqual(processor.wordBuffer.previousWord?.transformed, "ủe")
+
+    // A second Backspace deletes the space and restores "ủe" into the buffer
+    XCTAssertEqual(send("<"), .passThrough)
+    XCTAssertEqual(String(screen), "ủe")
+    XCTAssertEqual(processor.wordBuffer.transformed, "ủe")
+
+    // 2. Punctuation commit-time restore + 1-tap undo within 3s
+    processor.newWord()
+    screen.removeAll()
+    for ch in "more" { _ = send(ch) }
+    XCTAssertEqual(String(screen), "mỏe")
+    XCTAssertEqual(send(","), .handled)
+    XCTAssertEqual(String(screen), "more,")
+    now.addTimeInterval(0.5)
+    XCTAssertEqual(send("<"), .handled)
+    XCTAssertEqual(String(screen), "mỏe,")
+
+    // 3. After > 3s, Backspace does NOT revert; it deletes the space and restores raw "more"
+    processor.newWord()
+    screen.removeAll()
+    for ch in "more" { _ = send(ch) }
+    XCTAssertEqual(send(" "), .handled)
+    XCTAssertEqual(String(screen), "more ")
+    now.addTimeInterval(3.5)
+    XCTAssertEqual(send("<"), .passThrough)
+    XCTAssertEqual(String(screen), "more")
+    XCTAssertEqual(processor.wordBuffer.transformed, "more")
+    XCTAssertTrue(processor.wordBuffer.stopProcessing)
+  }
+
+  func testMultiWordHistoryCapacityHardResetAndSeparatorTracking() {
+    let processor = InputProcessor(
+      method: .telex,
+      replacementSender: MockReplacementSender(),
+      selectionDetector: MockSelectionDetector(hasSelection: false)
+    )
+
+    // Capacity cap (8 words): push 10 words, oldest 2 are evicted
+    let words = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m0"]
+    for word in words {
+      for ch in word { _ = feedChar(ch, to: processor) }
+      _ = feedChar(" ", to: processor)
+    }
+    XCTAssertEqual(processor.wordBuffer.previousWords.count, WordBuffer.maxPreviousWords)
+    XCTAssertEqual(
+      processor.wordBuffer.previousWords.map(\.snapshot.transformed),
+      Array(words.dropFirst(2)))
+
+    // Hard reset (Left arrow keyCode 123) wipes the entire history stack
+    XCTAssertEqual(processor.handleInputEvent(.keyCode(123)), .passThrough)
+    XCTAssertTrue(processor.wordBuffer.previousWords.isEmpty)
+    XCTAssertNil(processor.wordBuffer.previousWord)
+
+    // Separator tracking: "chào, " has trailingSeparators == 2
+    for ch in "chaof, " { _ = feedChar(ch, to: processor) }
+    XCTAssertEqual(processor.wordBuffer.previousWords.count, 1)
+    XCTAssertEqual(processor.wordBuffer.previousWords.last?.trailingSeparators, 2)
+    XCTAssertFalse(processor.wordBuffer.willRestorePreviousWordOnPop)
+
+    // 1st Backspace consumes the space -> trailingSeparators == 1, now next Backspace will restore
+    _ = feedChar("<", to: processor)
+    XCTAssertTrue(processor.wordBuffer.wordState.isBlank)
+    XCTAssertEqual(processor.wordBuffer.previousWords.last?.trailingSeparators, 1)
+    XCTAssertTrue(processor.wordBuffer.willRestorePreviousWordOnPop)
+
+    // 2nd Backspace consumes the comma and restores "chào"
+    _ = feedChar("<", to: processor)
+    XCTAssertEqual(processor.wordBuffer.transformed, "chào")
+    XCTAssertTrue(processor.wordBuffer.previousWords.isEmpty)
+    XCTAssertFalse(processor.wordBuffer.willRestorePreviousWordOnPop)
+
+    // Huge whitespace (> maxTrailingSeparators) clears stale history cleanly
+    for ch in "xin" { _ = feedChar(ch, to: processor) }
+    for _ in 0..<(WordBuffer.maxTrailingSeparators + 1) {
+      _ = feedChar(" ", to: processor)
+    }
+    XCTAssertTrue(processor.wordBuffer.previousWords.isEmpty)
+  }
 }

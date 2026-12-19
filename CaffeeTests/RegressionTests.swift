@@ -425,4 +425,170 @@ final class RegressionTests: EngineTestCase {
     XCTAssertEqual(typeOnScreen("w", method: .telex, config: disabled), "w")
     XCTAssertEqual(typeOnScreen("tw", method: .telex, config: disabled), "tw")
   }
+
+  // MARK: - Phase 2: Commit-Time Validation & Multi-Word Backspace
+
+  /// Drives `InputProcessor.handleInputEvent` with a simulated screen (`<` = Backspace,
+  /// `\n` = Enter, `\t` = Tab, `" "` = Space, other chars = system-resolved text).
+  private func simulateEvents(
+    _ sequence: String,
+    method: TypingMethods = .telex,
+    config: EngineConfig = EngineConfig()
+  ) -> String {
+    let sender = MockReplacementSender()
+    let processor = InputProcessor(
+      method: method,
+      replacementSender: sender,
+      selectionDetector: MockSelectionDetector(hasSelection: false),
+      config: config
+    )
+    var screen: [Character] = []
+
+    for ch in sequence {
+      let callsBefore = sender.replacementCalls.count
+      let event: KeyboardInputEvent
+      switch ch {
+      case " ": event = .keyCode(49)
+      case "\n": event = .keyCode(36)
+      case "\t": event = .keyCode(48)
+      case "<": event = .keyCode(51)
+      default:
+        var ev = KeyboardInputEvent.keyCode(0)
+        ev.character = ch
+        ev.resolvedFromSystem = true
+        event = ev
+      }
+
+      let result = processor.handleInputEvent(event)
+      for call in sender.replacementCalls[callsBefore...] {
+        screen.removeLast(min(call.backspaceCount, screen.count))
+        screen.append(contentsOf: call.diffChars)
+      }
+      if result == .passThrough {
+        if ch == "<" {
+          _ = screen.popLast()
+        } else {
+          screen.append(ch)
+        }
+      }
+    }
+    return String(screen)
+  }
+
+  func testCommitTimeAutoRestoreEnglishWordsOnSpaceAndPunctuation() {
+    let words = [
+      "user", "use", "lies", "tier", "dies", "ties", "pies", "vies",
+      "yes", "yets", "cues", "dues", "hues", "rues", "trues", "duos",
+      "more", "core", "bore", "sore", "gore", "pore",
+      "rose", "nose", "pose", "dose", "goes",
+      "root", "boot", "loop", "loot", "toot",
+      "beep", "deep", "keep", "meet", "beet", "peep", "seep", "coop", "hoop",
+    ]
+    for word in words {
+      for boundary in [" ", ",", "."] {
+        XCTAssertEqual(
+          simulateEvents(word + boundary),
+          word + boundary,
+          "Expected commit-time restore for \(word)\(boundary)")
+      }
+    }
+
+    // Foreign-onset English words when allowForeignConsonants is enabled
+    let foreignConfig = EngineConfig(allowForeignConsonants: true)
+    for word in ["foot", "feet", "foes"] {
+      for boundary in [" ", ",", "."] {
+        XCTAssertEqual(
+          simulateEvents(word + boundary, config: foreignConfig),
+          word + boundary,
+          "Expected commit-time restore with foreign onsets for \(word)\(boundary)")
+      }
+    }
+  }
+
+  func testCommitTimeDoesNotDisturbValidVietnameseWords() {
+    let validCases: [(keys: String, expected: String)] = [
+      ("loes ", "lóe "),
+      ("hoef ", "hòe "),
+      ("khoer ", "khỏe "),
+      ("nhoef ", "nhòe "),
+      ("xoef ", "xòe "),
+      ("toef ", "tòe "),
+      ("choes ", "chóe "),
+      ("ngoeof ", "ngoèo "),
+      ("ddoef ", "đòe "),
+      ("giemf ", "gièm "),
+      ("giepj ", "giẹp "),
+      ("gieengs ", "giếng "),
+      ("gieets ", "giết "),
+      ("thuowr ", "thuở "),
+      ("huow ", "huơ "),
+      ("quyuj ", "quỵu "),
+      ("yeengr ", "yểng "),
+      ("loengr ", "loẻng "),
+      ("xoengr ", "xoẻng "),
+      ("sooocs ", "soóc "),
+      ("booong ", "boong "),
+      ("xooong ", "xoong "),
+      ("booongs ", "boóng "),
+      ("xooongf ", "xoòng "),
+      ("mooocs ", "moóc "),
+      ("Kanj ", "Kạn "),
+      ("Kon ", "Kon "),
+      ("buyts ", "buýt "),
+      ("tuyps ", "tuýp "),
+      ("phuy ", "phuy "),
+      ("voan ", "voan "),
+      ("twf ", "từ "),
+      ("ngw ", "ngư "),
+      ("ddw ", "đư "),
+      ("ow ", "ơ "),
+      ("uw ", "ư "),
+      ("quay ", "quay "),
+      ("thuee ", "thuê "),
+      ("hueej ", "huệ "),
+      ("quee ", "quê "),
+      // Explicit double-o unlock (`ooo` -> `oo`, `sooo` -> `soo`) must stay untouched
+      ("ooo ", "oo "),
+      ("sooo ", "soo "),
+    ]
+    for item in validCases {
+      XCTAssertEqual(simulateEvents(item.keys), item.expected, item.keys)
+    }
+  }
+
+  func testCommitTimeRestoreDisabledByConfig() {
+    let noRestore = EngineConfig(restoreInvalidWordOnSpace: false)
+    XCTAssertEqual(simulateEvents("user ", config: noRestore), "ủe ")
+    XCTAssertEqual(simulateEvents("more ", config: noRestore), "mỏe ")
+    XCTAssertEqual(simulateEvents("root ", config: noRestore), "rôt ")
+
+    let noSpellCheck = EngineConfig(spellingCheck: false)
+    XCTAssertEqual(simulateEvents("user ", config: noSpellCheck), "ủe ")
+    XCTAssertEqual(simulateEvents("more ", config: noSpellCheck), "mỏe ")
+    XCTAssertEqual(simulateEvents("root ", config: noSpellCheck), "rôt ")
+  }
+
+  func testMultiWordBackspaceHistoryEditing() {
+    // 1. Backspace across 3+ words: "xin chào các bạn" -> delete "bạn", step into "các", edit to "cả"
+    XCTAssertEqual(
+      simulateEvents("xin chaof cacs banj<<<<<r"),
+      "xin chào cả")
+
+    // 2. Backspace across 2 full words back into "chào" and edit to "chá"
+    // "xin chào các bạn" -> 3 (bạn) + 1 (space) + 3 (các) + 1 (space) + 1 (o) = 9 backspaces, then 's'
+    XCTAssertEqual(
+      simulateEvents("xin chaof cacs banj<<<<<<<<<s"),
+      "xin chá")
+
+    // 3. Punctuation + space: "chào, " -> ⌫ deletes space, ⌫ deletes comma & restores "chào",
+    //    ⌫ deletes 'o' ("chà"), 's' changes tone to "chá"
+    XCTAssertEqual(
+      simulateEvents("chaof, <<<s"),
+      "chá")
+
+    // 4. Multiple spaces: "chào  " -> 2 backspaces delete both spaces & restore "chào", then ⌫ + s
+    XCTAssertEqual(
+      simulateEvents("chaof  <<<s"),
+      "chá")
+  }
 }

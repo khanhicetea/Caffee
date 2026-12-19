@@ -37,6 +37,14 @@ struct WordBuffer: Sendable {
     let wasToggleCancelled: Bool
   }
 
+  struct CommittedWord: Sendable {
+    var snapshot: Snapshot
+    var trailingSeparators: Int
+  }
+
+  static let maxPreviousWords = 8
+  static let maxTrailingSeparators = 16
+
   var keys: [Character] = []
   private var keyEntries: [KeyEntry] = []
   var stopProcessing = false
@@ -44,8 +52,32 @@ struct WordBuffer: Sendable {
   var lastTransformed = ""
   var transformed = ""
 
-  var previousWord: Snapshot?
+  private(set) var previousWords: [CommittedWord] = []
   var wordState = TiengVietState.empty
+
+  /// Most recently committed word (compatibility accessor over `previousWords`).
+  var previousWord: Snapshot? {
+    get { previousWords.last?.snapshot }
+    set {
+      if let snapshot = newValue {
+        if previousWords.isEmpty {
+          previousWords.append(CommittedWord(snapshot: snapshot, trailingSeparators: 1))
+        } else {
+          previousWords[previousWords.count - 1].snapshot = snapshot
+          previousWords[previousWords.count - 1].trailingSeparators = 1
+        }
+      } else if !previousWords.isEmpty {
+        previousWords.removeLast()
+      }
+    }
+  }
+
+  /// True when the next `pop` on an empty buffer will immediately restore a previous word
+  /// (i.e. only one separator remains between the caret and the top committed word).
+  var willRestorePreviousWordOnPop: Bool {
+    guard wordState.isBlank, let top = previousWords.last else { return false }
+    return top.trailingSeparators <= 1
+  }
 
   /// Engine options applied to every word started from this buffer.
   var config = EngineConfig() {
@@ -72,12 +104,47 @@ struct WordBuffer: Sendable {
   // MARK: - Word Lifecycle
 
   mutating func newWord(storePrevious: Bool = false) {
-    previousWord = nil
-    if storePrevious && (!transformed.isEmpty || !keys.isEmpty) {
-      previousWord = makeSnapshot()
+    if !storePrevious {
+      previousWords.removeAll()
+    } else if !transformed.isEmpty || !keys.isEmpty {
+      pushCommittedWord(makeSnapshot())
+    } else if !previousWords.isEmpty {
+      let lastIndex = previousWords.count - 1
+      if previousWords[lastIndex].trailingSeparators < Self.maxTrailingSeparators {
+        previousWords[lastIndex].trailingSeparators += 1
+      } else {
+        previousWords.removeAll()
+      }
     }
-    wordState = .empty(config: config)
+    resetCurrentWord()
+  }
 
+  /// Commits a word that was auto-restored to its raw typed keys at a word boundary.
+  mutating func commitRestoredRawWord(_ rawText: String) {
+    let rawChars = Array(rawText)
+    let rawState = rawChars.reduce(TiengVietState.empty(config: config)) { $0.push($1) }
+    let rawEntries = rawChars.enumerated().map { KeyEntry(char: $1, role: .base(index: $0)) }
+    let rawSnapshot = Snapshot(
+      wordState: rawState,
+      keys: rawChars,
+      keyEntries: rawEntries,
+      transformed: rawText,
+      stopProcessing: true,
+      wasToggleCancelled: false
+    )
+    pushCommittedWord(rawSnapshot)
+    resetCurrentWord()
+  }
+
+  private mutating func pushCommittedWord(_ snapshot: Snapshot) {
+    previousWords.append(CommittedWord(snapshot: snapshot, trailingSeparators: 1))
+    if previousWords.count > Self.maxPreviousWords {
+      previousWords.removeFirst(previousWords.count - Self.maxPreviousWords)
+    }
+  }
+
+  private mutating func resetCurrentWord() {
+    wordState = .empty(config: config)
     keys = []
     keyEntries = []
     lastValidSnapshot = nil
@@ -134,18 +201,22 @@ struct WordBuffer: Sendable {
         Replacement.diff(from: lastTransformed, to: transformed))
     }
 
-    // Normal pop: restore previous word on empty buffer
-    if wordState.isBlank, let prev = previousWord {
-      wordState = prev.wordState
-      previousWord = nil
-      keys = prev.keys
-      keyEntries = prev.keyEntries
-      transformed = prev.transformed
-      lastTransformed = transformed
-      stopProcessing = prev.stopProcessing
-      wasToggleCancelled = prev.wasToggleCancelled
-      lastValidSnapshot = nil
-      return .none  // Let OS handle the backspace that brought us here
+    // Normal pop: step across trailing separators and restore previous word on empty buffer
+    if wordState.isBlank, !previousWords.isEmpty {
+      let lastIndex = previousWords.count - 1
+      previousWords[lastIndex].trailingSeparators -= 1
+      if previousWords[lastIndex].trailingSeparators <= 0 {
+        let prev = previousWords.removeLast().snapshot
+        wordState = prev.wordState
+        keys = prev.keys
+        keyEntries = prev.keyEntries
+        transformed = prev.transformed
+        lastTransformed = transformed
+        stopProcessing = prev.stopProcessing
+        wasToggleCancelled = prev.wasToggleCancelled
+        lastValidSnapshot = nil
+      }
+      return .none  // Let OS delete the separator that brought us here
     }
 
     // Normal pop: remove last visible character while preserving mark key history for active marks
@@ -423,6 +494,12 @@ class InputProcessor {
       if taskKey == .space, trySmartGlide(boundaryChar: boundary) {
         return .handled
       }
+      if tryRestoreInvalidFinalWord(
+        boundaryChar: boundary,
+        appendBoundaryInReplacement: taskKey == .space
+      ) {
+        return taskKey == .space ? .handled : .passThrough
+      }
       smartHook?.noteWordCommitted(
         raw: String(wordBuffer.keys),
         output: wordBuffer.transformed,
@@ -451,7 +528,7 @@ class InputProcessor {
 
       lastAutoFix = nil
       let isRestoringPreviousWord =
-        wordBuffer.wordState.isBlank && wordBuffer.previousWord != nil
+        wordBuffer.wordState.isBlank && wordBuffer.willRestorePreviousWordOnPop
       smartHook?.noteBackspace(
         currentRaw: String(wordBuffer.keys),
         currentOutput: wordBuffer.transformed,
@@ -479,6 +556,12 @@ class InputProcessor {
       if InputProcessor.smartGlidePunctuation.contains(newChar),
         trySmartGlide(boundaryChar: newChar)
       {
+        return .handled
+      }
+      if tryRestoreInvalidFinalWord(
+        boundaryChar: newChar,
+        appendBoundaryInReplacement: true
+      ) {
         return .handled
       }
       smartHook?.noteWordCommitted(
@@ -561,6 +644,56 @@ class InputProcessor {
       hook.noteAutoApplied(ruleId: ruleId)
     }
     wordBuffer.newWord(storePrevious: true)
+    selectionDetector.invalidateCache()
+    return true
+  }
+
+  /// Auto-restores an unambiguously invalid final syllable back to its raw typed keys at a word
+  /// boundary (Space, Enter, Tab, or punctuation).
+  private func tryRestoreInvalidFinalWord(
+    boundaryChar: Character,
+    appendBoundaryInReplacement: Bool
+  ) -> Bool {
+    guard wordBuffer.config.spellingCheck,
+      wordBuffer.config.restoreInvalidWordOnSpace,
+      !wordBuffer.stopProcessing,
+      !wordBuffer.wordState.isBlank,
+      !(wordBuffer.wordState.circumflexOLocked
+        && wordBuffer.wordState.thanhPhanTieng.phuAmCuoi.isEmpty)
+    else { return false }
+
+    let rawKeys = String(wordBuffer.keys)
+    let originalWord = wordBuffer.transformed
+    guard !rawKeys.isEmpty,
+      rawKeys != originalWord,
+      !TiengVietValidator.isValidFinalSyllable(wordBuffer.wordState)
+    else { return false }
+
+    let originalSnapshot = wordBuffer.makeSnapshot()
+    let target = appendBoundaryInReplacement ? rawKeys + String(boundaryChar) : rawKeys
+    let replacement = Replacement.diff(from: originalWord, to: target)
+    deliverReplacement(replacement)
+
+    if appendBoundaryInReplacement {
+      lastAutoFix = AutoFixRecord(
+        ruleId: nil,
+        originalWord: originalWord,
+        originalSnapshot: originalSnapshot,
+        replacedWord: rawKeys,
+        boundaryChar: boundaryChar,
+        timestamp: clock()
+      )
+    } else {
+      lastAutoFix = nil
+    }
+
+    wordBuffer.commitRestoredRawWord(rawKeys)
+    smartHook?.noteWordCommitted(
+      raw: rawKeys,
+      output: rawKeys,
+      boundary: boundaryChar,
+      appBundleId: activeApp
+    )
     selectionDetector.invalidateCache()
     return true
   }

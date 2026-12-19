@@ -166,7 +166,11 @@ final class CorpusTests: XCTestCase {
       }
     }
     for onset in glideOnsets {
-      for (nucleus, codas) in glideNuclei { add(onset: onset, nucleus: nucleus, codas: codas) }
+      for (nucleus, codas) in glideNuclei {
+        // Vietnamese has no "d" + "oe" syllables ("đ" takes "oe", not "d").
+        if onset == "d" && nucleus == "oe" { continue }
+        add(onset: onset, nucleus: nucleus, codas: codas)
+      }
     }
     return result
   }()
@@ -324,6 +328,90 @@ final class CorpusTests: XCTestCase {
 
   func testVNIRoundTripToneAfterNucleus() {
     assertNoFailures(runCorpus(method: .vni, toneAfterNucleus: true), "vni/nucleus")
+  }
+
+  func testAllCorpusSyllablesPassFinalSyllableValidation() {
+    var failures: [String] = []
+    for syllable in Self.corpus {
+      let keys = keystrokes(
+        for: syllable, method: .telex, toneAfterNucleus: false, hornEachVowel: false)
+      let processor = InputProcessor(method: .telex)
+      keys.forEach { processor.push(char: $0) }
+      if !TiengVietValidator.isValidFinalSyllable(processor.wordBuffer.wordState) {
+        failures.append("\(syllable.written) (keys: \(keys))")
+      }
+    }
+    assertNoFailures(failures, "final-syllable/corpus")
+  }
+
+  func testRealVietnameseEdgeWordsPassFinalSyllableValidation() {
+    let edgeWords: [(keys: String, expected: String, placement: TonePlacement)] = [
+      ("Kanj", "Kạn", .firstVowel),
+      ("Kon", "Kon", .firstVowel),
+      ("quyuj", "quỵu", .firstVowel),
+      ("yeengr", "yểng", .firstVowel),
+      ("loengr", "loẻng", .firstVowel),
+      ("xoengr", "xoẻng", .firstVowel),
+      ("booong", "boong", .firstVowel),
+      ("xooong", "xoong", .firstVowel),
+      ("sooocs", "soóc", .firstVowel),
+      ("booongs", "boóng", .firstVowel),
+      ("xooongf", "xoòng", .firstVowel),
+      ("mooocs", "moóc", .firstVowel),
+      ("buyts", "buýt", .firstVowel),
+      ("tuyps", "tuýp", .firstVowel),
+      ("phuy", "phuy", .firstVowel),
+      ("voan", "voan", .firstVowel),
+      ("giemf", "gièm", .firstVowel),
+      ("giepj", "giẹp", .firstVowel),
+      ("gieengs", "giếng", .firstVowel),
+      ("gieets", "giết", .firstVowel),
+      ("gieeux", "giễu", .firstVowel),
+      ("giuowngf", "giường", .firstVowel),
+      ("giuwax", "giữa", .firstVowel),
+      ("thuowr", "thuở", .firstVowel),
+      ("huow", "huơ", .firstVowel),
+      ("khuyur", "khuỷu", .firstVowel),
+      ("khuaang", "khuâng", .firstVowel),
+      ("xengr", "xẻng", .firstVowel),
+      ("kengr", "kẻng", .firstVowel),
+      ("ngoeof", "ngoèo", .firstVowel),
+      ("ngoaof", "ngoào", .firstVowel),
+      ("hoaf", "hòa", .firstVowel),
+      ("hoaf", "hoà", .secondVowel),
+      ("thuyr", "thủy", .firstVowel),
+      ("thuyr", "thuỷ", .secondVowel),
+      ("khoer", "khỏe", .firstVowel),
+      ("khoer", "khoẻ", .secondVowel),
+      ("quys", "quý", .firstVowel),
+      ("gif", "gì", .firstVowel),
+      ("ginf", "gìn", .firstVowel),
+      ("twf", "từ", .firstVowel),
+      ("ngw", "ngư", .firstVowel),
+      ("ddw", "đư", .firstVowel),
+      ("ow", "ơ", .firstVowel),
+      ("uw", "ư", .firstVowel),
+      ("loes", "lóe", .firstVowel),
+      ("hoef", "hòe", .firstVowel),
+      ("nhoef", "nhòe", .firstVowel),
+      ("xoef", "xòe", .firstVowel),
+      ("toef", "toè", .secondVowel),
+      ("choes", "chóe", .firstVowel),
+      ("ddoef", "đòe", .firstVowel),
+      ("quay", "quay", .firstVowel),
+      ("thuee", "thuê", .firstVowel),
+      ("hueej", "huệ", .firstVowel),
+      ("quee", "quê", .firstVowel),
+    ]
+    for item in edgeWords {
+      let config = EngineConfig(tonePlacement: item.placement)
+      let processor = InputProcessor(method: .telex, config: config)
+      item.keys.forEach { processor.push(char: $0) }
+      XCTAssertEqual(processor.wordBuffer.transformed, item.expected, item.keys)
+      XCTAssertTrue(
+        TiengVietValidator.isValidFinalSyllable(processor.wordBuffer.wordState),
+        "\(item.expected) (\(item.keys)) must be valid final syllable")
+    }
   }
 
   // MARK: - English and code words must pass through untouched

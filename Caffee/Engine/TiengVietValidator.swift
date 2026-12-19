@@ -124,6 +124,27 @@ enum TiengVietValidator {
   /// Phụ âm cuối tắc: âm tiết kết thúc bằng các phụ âm này chỉ mang thanh sắc hoặc nặng
   static let PhuAmCuoiTac: Set<String> = ["c", "ch", "p", "t"]
 
+  /// Nguyên âm ghép chưa hoàn chỉnh (thiếu dấu mũ/móc) không thể kết thúc một âm tiết tiếng Việt.
+  /// Ngoại lệ duy nhất: `ie` có phụ âm cuối đứng sau `g` (như `gièm`, `giẹp`, khi `gi` tách thành
+  /// `g` + `ie` + phụ âm cuối).
+  private static let IncompleteBareNuclei: Set<String> = [
+    "ie", "ye", "ue", "eu", "uu", "uo",
+    "ieu", "yeu", "uoi", "uou", "uye", "uay",
+  ]
+
+  /// Nguyên âm có dấu phụ bắt buộc phải có phụ âm cuối (không tồn tại âm tiết mở).
+  private static let MarkedNucleiRequiringCoda: Set<String> = [
+    "ă", "â", "oă", "uâ", "iê", "yê", "uô", "ươ", "uyê",
+  ]
+
+  /// Phụ âm đầu hợp lệ trước vần đệm `oe` (phân biệt `đ` với `d`).
+  private static let ValidOeOnsets: Set<String> = [
+    "", "h", "kh", "l", "ng", "nh", "t", "th", "x", "ch", "đ", "tr", "qu",
+  ]
+
+  /// Phụ âm đầu ngoại lai (chỉ hợp lệ khi bật `allowForeignConsonants`).
+  private static let ForeignOnsets: Set<String> = ["f", "j", "w", "z"]
+
   // MARK: - Phương thức kiểm tra
 
   /// Kiểm tra âm tiết có cần recovery không (không hợp lệ tiếng Việt)
@@ -191,5 +212,76 @@ enum TiengVietValidator {
     }
 
     return false
+  }
+
+  /// Kiểm tra âm tiết hoàn chỉnh khi kết thúc từ (Space, Enter, Tab, dấu câu).
+  ///
+  /// Khác với `needsRecovery` (cho phép các bước gõ trung gian như `ie`, `ue`, `uo`, phụ âm tắc
+  /// thanh ngang để hỗ trợ gõ dấu tự do), hàm này chỉ chạy khi kết thúc từ nên loại bỏ được các
+  /// âm tiết chắc chắn không hợp lệ trong tiếng Việt mà không bao giờ từ chối âm tiết hợp lệ nào.
+  static func isValidFinalSyllable(_ state: TiengVietState) -> Bool {
+    isValidFinalSyllable(
+      state.thanhPhanTieng,
+      dauMu: state.dauMu,
+      dauThanh: state.dauThanh,
+      mocCaHai: state.mocCaHai,
+      allowForeignConsonants: state.config.allowForeignConsonants,
+      gachD: state.gachD
+    )
+  }
+
+  static func isValidFinalSyllable(
+    _ thanhPhan: ThanhPhanTieng,
+    dauMu: DauMu = .khongMu,
+    dauThanh: DauThanh = .bang,
+    mocCaHai: Bool = false,
+    allowForeignConsonants: Bool = false,
+    gachD: Bool = false
+  ) -> Bool {
+    // 1. Phải có nguyên âm và vượt qua kiểm tra giữa từ
+    guard !thanhPhan.nguyenAm.isEmpty else { return false }
+    if needsRecovery(thanhPhan, dauMu: dauMu, dauThanh: dauThanh, mocCaHai: mocCaHai) {
+      return false
+    }
+
+    let phuAmDau = String(thanhPhan.phuAmDau).lowercased()
+    if !allowForeignConsonants && ForeignOnsets.contains(phuAmDau) {
+      return false
+    }
+
+    var coMu = thanhPhan
+    TiengVietTransformer.apDungDauMu(vaoTieng: &coMu, dauMu: dauMu, mocCaHai: mocCaHai)
+    let nguyenAmCoMu = String(coMu.nguyenAm).lowercased()
+    let phuAmCuoi = String(thanhPhan.phuAmCuoi).lowercased()
+
+    // 2. Nguyên âm ghép chưa hoàn chỉnh (thiếu dấu mũ/móc) không thể kết thúc âm tiết.
+    // Ngoại lệ: `gièm`, `giẹp` (tách thành `g` + `ie` + phụ âm cuối).
+    if IncompleteBareNuclei.contains(nguyenAmCoMu) {
+      if !(nguyenAmCoMu == "ie" && phuAmDau == "g" && !phuAmCuoi.isEmpty) {
+        return false
+      }
+    }
+
+    // 3. Nguyên âm có dấu phụ bắt buộc phải có phụ âm cuối (không tồn tại âm tiết mở)
+    if phuAmCuoi.isEmpty && MarkedNucleiRequiringCoda.contains(nguyenAmCoMu) {
+      return false
+    }
+
+    // 4. Phụ âm cuối tắc (c, ch, p, t) bắt buộc phải mang thanh sắc hoặc nặng
+    if !phuAmCuoi.isEmpty && PhuAmCuoiTac.contains(phuAmCuoi) {
+      if dauThanh != .sac && dauThanh != .nang {
+        return false
+      }
+    }
+
+    // 5. Vần đệm `oe` chỉ hợp lệ sau các phụ âm đầu có `oe` trong tiếng Việt
+    if nguyenAmCoMu == "oe" {
+      let effectiveOnset = (gachD && phuAmDau == "d") ? "đ" : phuAmDau
+      if !ValidOeOnsets.contains(effectiveOnset) {
+        return false
+      }
+    }
+
+    return true
   }
 }

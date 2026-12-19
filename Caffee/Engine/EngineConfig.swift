@@ -23,4 +23,6 @@ struct EngineConfig: Equatable, Sendable {
   var spellingCheck = true
   /// Trong kiểu gõ Telex, phím `w` khi chưa có nguyên âm sẽ tạo thành `ư` (w → ư, tw → tư).
   var telexStandaloneW = true
+  /// Tự động khôi phục âm tiết sai chính tả về phím gốc khi kết thúc từ (Space/Enter/Tab/dấu câu).
+  var restoreInvalidWordOnSpace = true
 }
