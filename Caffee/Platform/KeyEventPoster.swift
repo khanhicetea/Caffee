@@ -10,7 +10,7 @@ import Foundation
 import os
 
 /// Strategy for sending keyboard events to replace text.
-enum SendingStrategy: Equatable {
+enum SendingStrategy: Equatable, Sendable {
   /// Send all characters in a single batch event (fastest, may fail in some apps).
   case batch
   /// Send each character as individual key events (slowest, most compatible).
@@ -21,10 +21,10 @@ enum SendingStrategy: Equatable {
 
 /// Posts synthetic keyboard events that replace what the user just typed.
 ///
-/// One instance owns the serial queue every asynchronous strategy runs on. While jobs are
-/// pending, the event tap must not let real key events overtake them: `EventHook` asks `isBusy`
-/// and re-posts such keys through `repost(_:)`, which keeps them behind the queued replacement.
-// Pending-job bookkeeping is guarded by `pendingLock`; jobs themselves run on one serial queue.
+/// One instance owns the serial queue every asynchronous strategy runs on, and reuses a single
+/// private `CGEventSource` across replacements. While jobs are pending, the event tap must not
+/// let real key events overtake them: `EventHook` asks `isBusy` and re-posts such keys through
+/// `repost(_:)`, which keeps them behind the queued replacement.
 final class KeyEventPoster: ReplacementSender, @unchecked Sendable {
   /// Value stored in `.eventSourceUserData` of every event Caffee posts, so the tap can
   /// recognise (and ignore) its own output without rejecting other synthetic sources
@@ -34,7 +34,13 @@ final class KeyEventPoster: ReplacementSender, @unchecked Sendable {
   /// Many apps only honour ~20 UTF-16 units per synthetic keyboard event.
   private static let maxUnicodeUnitsPerEvent = 20
 
-  // MARK: - Ordered output queue
+  /// Tuned `.stepByStep` timings balancing low typing latency with terminal compatibility.
+  static let stepByStepBackspaceDelayMicroseconds: UInt32 = 1500
+  static let stepByStepInterPhaseDelayMicroseconds: UInt32 = 2000
+  static let stepByStepCharDelayMicroseconds: UInt32 = 1500
+  static let stepByStepSettleDelayMicroseconds: UInt32 = 1500
+
+  // MARK: - Ordered output queue & shared event source
 
   /// Strategies that sleep dispatch here so the CGEvent tap callback returns immediately
   /// (otherwise macOS disables the tap).
@@ -42,6 +48,19 @@ final class KeyEventPoster: ReplacementSender, @unchecked Sendable {
     label: "com.khanhicetea.Caffee.keyEventPoster", qos: .userInteractive)
   private let pendingLock = NSLock()
   private var pendingJobs = 0
+
+  private let sourceLock = NSLock()
+  private var cachedEventSource: CGEventSource?
+
+  /// Lazily creates and reuses a single `.privateState` `CGEventSource` for this poster.
+  func sharedEventSource() -> CGEventSource? {
+    sourceLock.lock()
+    defer { sourceLock.unlock() }
+    if let cachedEventSource { return cachedEventSource }
+    let created = CGEventSource(stateID: .privateState)
+    cachedEventSource = created
+    return created
+  }
 
   /// True while at least one asynchronous replacement has not finished posting.
   var isBusy: Bool {
@@ -187,24 +206,28 @@ final class KeyEventPoster: ReplacementSender, @unchecked Sendable {
     switch strategy {
     case .batch:
       // No delays; runs inline unless earlier async work is still pending.
-      runOrdered {
-        let source = CGEventSource(stateID: .privateState)
+      runOrdered { [self] in
+        let source = sharedEventSource()
         Self.sendBackspace(backspaceCount, source: source, delayMicroseconds: 0)
         Self.sendString(String(diffChars), source: source)
       }
 
     case .stepByStep:
-      runOrdered(forceAsync: true) {
-        let source = CGEventSource(stateID: .privateState)
-        Self.sendBackspace(backspaceCount, source: source, delayMicroseconds: 2000)
-        usleep(3000)
-        Self.sendStringStepByStep(String(diffChars), source: source, delayMicroseconds: 2000)
-        usleep(3000)
+      runOrdered(forceAsync: true) { [self] in
+        let source = sharedEventSource()
+        Self.sendBackspace(
+          backspaceCount, source: source,
+          delayMicroseconds: Self.stepByStepBackspaceDelayMicroseconds)
+        usleep(Self.stepByStepInterPhaseDelayMicroseconds)
+        Self.sendStringStepByStep(
+          String(diffChars), source: source,
+          delayMicroseconds: Self.stepByStepCharDelayMicroseconds)
+        usleep(Self.stepByStepSettleDelayMicroseconds)
       }
 
     case .hybrid(let backspaceDelay):
-      runOrdered(forceAsync: true) {
-        let source = CGEventSource(stateID: .privateState)
+      runOrdered(forceAsync: true) { [self] in
+        let source = sharedEventSource()
         Self.sendBackspace(backspaceCount, source: source, delayMicroseconds: backspaceDelay)
         Self.sendString(String(diffChars), source: source)
       }
@@ -229,23 +252,13 @@ final class KeyEventPoster: ReplacementSender, @unchecked Sendable {
   }
 
   /// Uses Shift+Left to select characters then types replacement text.
-  /// Unlike backspace-based replacement, Shift+Left naturally extends any
-  /// existing inline autocomplete selection in browsers, so the replacement
-  /// covers both the autocomplete text and the characters being modified.
-  ///
-  /// IMPORTANT: Only call this when there is currently highlighted text in the
-  /// focused field (e.g. browser autocomplete ghost text). Canvas-based web
-  /// editors like Google Docs ignore synthetic Shift+Left, so using this path
-  /// there inserts the replacement after the old chars instead of replacing
-  /// them. When no highlighted text is present, prefer the reliable backspace
-  /// path (see `sendReplacement`).
   func sendSelectAndReplace(_ replacement: Replacement, strategy: SendingStrategy) {
     let selectLeftCount = replacement.deleteCount
     let diffChars = replacement.insert
     switch strategy {
     case .batch:
-      runOrdered {
-        let source = CGEventSource(stateID: .privateState)
+      runOrdered { [self] in
+        let source = sharedEventSource()
         Self.sendShiftLeft(selectLeftCount, source: source)
         if !diffChars.isEmpty {
           Self.sendString(String(diffChars), source: source)
@@ -255,21 +268,23 @@ final class KeyEventPoster: ReplacementSender, @unchecked Sendable {
       }
 
     case .stepByStep:
-      runOrdered(forceAsync: true) {
-        let source = CGEventSource(stateID: .privateState)
+      runOrdered(forceAsync: true) { [self] in
+        let source = sharedEventSource()
         Self.sendShiftLeft(selectLeftCount, source: source)
-        usleep(3000)
+        usleep(Self.stepByStepInterPhaseDelayMicroseconds)
         if !diffChars.isEmpty {
-          Self.sendStringStepByStep(String(diffChars), source: source, delayMicroseconds: 2000)
+          Self.sendStringStepByStep(
+            String(diffChars), source: source,
+            delayMicroseconds: Self.stepByStepCharDelayMicroseconds)
         } else if selectLeftCount > 0 {
           Self.sendBackspace(1, source: source)
         }
-        usleep(3000)
+        usleep(Self.stepByStepSettleDelayMicroseconds)
       }
 
     case .hybrid(let backspaceDelay):
-      runOrdered(forceAsync: true) {
-        let source = CGEventSource(stateID: .privateState)
+      runOrdered(forceAsync: true) { [self] in
+        let source = sharedEventSource()
         Self.sendShiftLeft(selectLeftCount, source: source)
         usleep(backspaceDelay)
         if !diffChars.isEmpty {

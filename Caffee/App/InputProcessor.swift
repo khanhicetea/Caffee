@@ -8,6 +8,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import os
 
 // MARK: - WordBuffer
 
@@ -35,6 +36,7 @@ struct WordBuffer: Sendable {
     let transformed: String
     let stopProcessing: Bool
     let wasToggleCancelled: Bool
+    let rawOverflow: Bool
   }
 
   struct CommittedWord: Sendable {
@@ -44,11 +46,14 @@ struct WordBuffer: Sendable {
 
   static let maxPreviousWords = 8
   static let maxTrailingSeparators = 16
+  /// Maximum number of characters retained while typing in raw/recovery mode (URLs, hashes, etc.).
+  static let maxRawBufferLength = 64
 
   var keys: [Character] = []
   private var keyEntries: [KeyEntry] = []
   var stopProcessing = false
   var wasToggleCancelled = false
+  var rawOverflow = false
   var lastTransformed = ""
   var transformed = ""
 
@@ -75,7 +80,7 @@ struct WordBuffer: Sendable {
   /// True when the next `pop` on an empty buffer will immediately restore a previous word
   /// (i.e. only one separator remains between the caret and the top committed word).
   var willRestorePreviousWordOnPop: Bool {
-    guard wordState.isBlank, let top = previousWords.last else { return false }
+    guard wordState.isBlank, transformed.isEmpty, let top = previousWords.last else { return false }
     return top.trailingSeparators <= 1
   }
 
@@ -97,7 +102,8 @@ struct WordBuffer: Sendable {
       keyEntries: keyEntries,
       transformed: transformed,
       stopProcessing: stopProcessing,
-      wasToggleCancelled: wasToggleCancelled
+      wasToggleCancelled: wasToggleCancelled,
+      rawOverflow: rawOverflow
     )
   }
 
@@ -122,7 +128,7 @@ struct WordBuffer: Sendable {
   /// Commits a word that was auto-restored to its raw typed keys at a word boundary.
   mutating func commitRestoredRawWord(_ rawText: String) {
     let rawChars = Array(rawText)
-    let rawState = rawChars.reduce(TiengVietState.empty(config: config)) { $0.push($1) }
+    let rawState = TiengVietState.raw(rawChars, config: config)
     let rawEntries = rawChars.enumerated().map { KeyEntry(char: $1, role: .base(index: $0)) }
     let rawSnapshot = Snapshot(
       wordState: rawState,
@@ -130,7 +136,8 @@ struct WordBuffer: Sendable {
       keyEntries: rawEntries,
       transformed: rawText,
       stopProcessing: true,
-      wasToggleCancelled: false
+      wasToggleCancelled: false,
+      rawOverflow: false
     )
     pushCommittedWord(rawSnapshot)
     resetCurrentWord()
@@ -151,6 +158,7 @@ struct WordBuffer: Sendable {
     lastToggleToRaw = nil
     stopProcessing = false
     wasToggleCancelled = false
+    rawOverflow = false
     lastTransformed = ""
     transformed = ""
   }
@@ -168,19 +176,20 @@ struct WordBuffer: Sendable {
       transformed = valid.transformed
       stopProcessing = valid.stopProcessing
       wasToggleCancelled = valid.wasToggleCancelled
+      rawOverflow = valid.rawOverflow
       lastValidSnapshot = nil
 
       return Self.letSystemDeleteOneCharacter(
         Replacement.diff(from: lastTransformed, to: transformed))
     }
 
-    // Raw mode: the screen is plain text, so remove exactly one character. Rebuilding it from the
-    // state would lose keys that were used as marks before recovery (texting⌫ → tetin).
+    // Raw mode: the screen is plain text, so remove exactly one character without invoking
+    // `engine.pop` on a stale/unparsed `wordState`. Only rebuild if backspacing returns
+    // `transformed` to a valid Vietnamese ASCII prefix (and we never overflowed the raw cap).
     if stopProcessing, !transformed.isEmpty {
       _ = keys.popLast()
       _ = keyEntries.popLast()
       transformed.removeLast()
-      wordState = engine.pop(state: wordState)
       lastValidSnapshot = nil
       if transformed.isEmpty {
         wordState = .empty(config: config)
@@ -188,12 +197,14 @@ struct WordBuffer: Sendable {
         keyEntries = []
         stopProcessing = false
         wasToggleCancelled = false
-      } else if !wasToggleCancelled, transformed.allSatisfy(\.isASCII) {
-        let rebuilt = transformed.reduce(TiengVietState.empty(config: config)) { $0.push($1) }
+        rawOverflow = false
+      } else if !wasToggleCancelled, !rawOverflow, transformed.allSatisfy(\.isASCII) {
+        let rebuiltChars = Array(transformed)
+        let rebuilt = TiengVietState.raw(rebuiltChars, config: config)
         if !rebuilt.needsRecovery && rebuilt.thanhPhanTieng.conLai.isEmpty {
           wordState = rebuilt
-          keys = Array(transformed)
-          keyEntries = keys.enumerated().map { KeyEntry(char: $1, role: .base(index: $0)) }
+          keys = rebuiltChars
+          keyEntries = rebuiltChars.enumerated().map { KeyEntry(char: $1, role: .base(index: $0)) }
           stopProcessing = false
         }
       }
@@ -214,6 +225,7 @@ struct WordBuffer: Sendable {
         lastTransformed = transformed
         stopProcessing = prev.stopProcessing
         wasToggleCancelled = prev.wasToggleCancelled
+        rawOverflow = prev.rawOverflow
         lastValidSnapshot = nil
       }
       return .none  // Let OS delete the separator that brought us here
@@ -260,19 +272,28 @@ struct WordBuffer: Sendable {
 
   mutating func push(char: Character, engine: TypingMethod) {
     lastToggleToRaw = nil
+    lastTransformed = transformed
+
+    // Raw mode fast path: never re-parse `wordState` on every keystroke ($O(1)$ instead of $O(N^2)$),
+    // and bound buffer growth to `maxRawBufferLength` while keeping `Replacement.diff` pass-through.
+    if stopProcessing {
+      lastValidSnapshot = nil
+      if transformed.count >= Self.maxRawBufferLength {
+        rawOverflow = true
+        transformed.removeFirst()
+        if !keys.isEmpty { keys.removeFirst() }
+        if !keyEntries.isEmpty { keyEntries.removeFirst() }
+        lastTransformed = transformed
+      }
+      keys.append(char)
+      keyEntries.append(KeyEntry(char: char, role: .base(index: keys.count - 1)))
+      transformed.append(char)
+      return
+    }
 
     // Save current state before mutation
     let snapshot = makeSnapshot()
-
     keys.append(char)
-    lastTransformed = transformed
-
-    if stopProcessing {
-      keyEntries.append(KeyEntry(char: char, role: .base(index: wordState.chuKhongDau.count)))
-      transformed.append(char)
-      wordState = wordState.push(char)
-      return
-    }
 
     let result = engine.push(char: char, state: wordState)
 
@@ -334,8 +355,10 @@ struct WordBuffer: Sendable {
 
 // MARK: - InputProcessor
 
-class InputProcessor {
-  struct AutoFixRecord {
+/// Thread-safe keyboard event processor synchronized via `OSAllocatedUnfairLock` so `@MainActor`
+/// configuration updates (`AppState`) and the dedicated event tap thread (`EventHook`) never race.
+final class InputProcessor: @unchecked Sendable {
+  struct AutoFixRecord: Sendable {
     let ruleId: UUID?
     let originalWord: String
     let originalSnapshot: WordBuffer.Snapshot
@@ -344,31 +367,103 @@ class InputProcessor {
     let timestamp: Date
   }
 
+  private struct State {
+    var engine: TypingMethod
+    var typingMethod: TypingMethods
+    var keyboardLayout: KeyboardLayout
+    var replacementSender: ReplacementSender
+    var selectionDetector: SelectionDetector
+    var compatibilityPolicy: AppCompatibilityPolicy
+    var smartHook: SmartTypingHook?
+    var clock: () -> Date = Date.init
+    var activeApp = ""
+    var wordBuffer = WordBuffer()
+    var lastAutoFix: AutoFixRecord?
+    var sendingStrategy: SendingStrategy = .batch
+    var fixesAutocomplete = false
+  }
+
+  private struct PendingDelivery {
+    let replacement: Replacement
+    let strategy: SendingStrategy
+    let checkAutocomplete: Bool
+    let sender: ReplacementSender
+    let detector: SelectionDetector
+  }
+
   static let newWordKeys: Set<Character> = Set("`!@#$%^&*()-=[]\\;',./~_+{}|:\"<>?")
   static let smartGlidePunctuation: Set<Character> = Set(",.!?;:")
   static let newWordTaskKeys: [TaskKey] = [.enter, .space, .tab]
 
-  public var engine: TypingMethod
-  public var typingMethod: TypingMethods
-  var keyboardLayout: KeyboardLayout
-  var replacementSender: ReplacementSender
-  var selectionDetector: SelectionDetector
-  var compatibilityPolicy: AppCompatibilityPolicy
-  var smartHook: SmartTypingHook?
-  var clock: () -> Date = Date.init
-  public var activeApp = ""
+  private let lock: OSAllocatedUnfairLock<State>
 
-  /// Word buffer manages the current word state
-  var wordBuffer = WordBuffer()
+  // MARK: - Thread-Safe Property Accessors
+
+  public var engine: TypingMethod {
+    get { lock.withLockUnchecked { $0.engine } }
+    set { lock.withLockUnchecked { $0.engine = newValue } }
+  }
+
+  public var typingMethod: TypingMethods {
+    get { lock.withLockUnchecked { $0.typingMethod } }
+    set { lock.withLockUnchecked { $0.typingMethod = newValue } }
+  }
+
+  var keyboardLayout: KeyboardLayout {
+    get { lock.withLockUnchecked { $0.keyboardLayout } }
+    set { lock.withLockUnchecked { $0.keyboardLayout = newValue } }
+  }
+
+  var replacementSender: ReplacementSender {
+    get { lock.withLockUnchecked { $0.replacementSender } }
+    set { lock.withLockUnchecked { $0.replacementSender = newValue } }
+  }
+
+  var selectionDetector: SelectionDetector {
+    get { lock.withLockUnchecked { $0.selectionDetector } }
+    set { lock.withLockUnchecked { $0.selectionDetector = newValue } }
+  }
+
+  var compatibilityPolicy: AppCompatibilityPolicy {
+    get { lock.withLockUnchecked { $0.compatibilityPolicy } }
+    set { lock.withLockUnchecked { $0.compatibilityPolicy = newValue } }
+  }
+
+  var smartHook: SmartTypingHook? {
+    get { lock.withLockUnchecked { $0.smartHook } }
+    set { lock.withLockUnchecked { $0.smartHook = newValue } }
+  }
+
+  var clock: () -> Date {
+    get { lock.withLockUnchecked { $0.clock } }
+    set { lock.withLockUnchecked { $0.clock = newValue } }
+  }
+
+  public var activeApp: String {
+    get { lock.withLockUnchecked { $0.activeApp } }
+    set { lock.withLockUnchecked { $0.activeApp = newValue } }
+  }
+
+  /// Word buffer manages the current word state.
+  var wordBuffer: WordBuffer {
+    get { lock.withLockUnchecked { $0.wordBuffer } }
+    set { lock.withLockUnchecked { $0.wordBuffer = newValue } }
+  }
 
   /// Most recent Space/punctuation Smart Glide fix, eligible for 1-Tap Undo on Backspace.
-  private(set) var lastAutoFix: AutoFixRecord?
+  var lastAutoFix: AutoFixRecord? {
+    lock.withLockUnchecked { $0.lastAutoFix }
+  }
 
   /// How replacements are delivered to the active app.
-  private(set) var sendingStrategy: SendingStrategy = .batch
+  var sendingStrategy: SendingStrategy {
+    lock.withLockUnchecked { $0.sendingStrategy }
+  }
 
   /// Whether the active app may show inline autocomplete (resolved once per app switch).
-  private(set) var fixesAutocomplete = false
+  var fixesAutocomplete: Bool {
+    lock.withLockUnchecked { $0.fixesAutocomplete }
+  }
 
   // MARK: - Init & Configuration
 
@@ -380,89 +475,158 @@ class InputProcessor {
     compatibilityPolicy: AppCompatibilityPolicy = DefaultAppCompatibilityPolicy(),
     config: EngineConfig = EngineConfig()
   ) {
-    typingMethod = method
-    engine = typingMethod == .telex ? Telex() : VNI()
-    wordBuffer.config = config
-    self.keyboardLayout = keyboardLayout
-    self.replacementSender = replacementSender
-    self.selectionDetector = selectionDetector
-    self.compatibilityPolicy = compatibilityPolicy
+    var buffer = WordBuffer()
+    buffer.config = config
+    let initialState = State(
+      engine: method == .telex ? Telex() : VNI(),
+      typingMethod: method,
+      keyboardLayout: keyboardLayout,
+      replacementSender: replacementSender,
+      selectionDetector: selectionDetector,
+      compatibilityPolicy: compatibilityPolicy,
+      wordBuffer: buffer
+    )
+    self.lock = OSAllocatedUnfairLock(uncheckedState: initialState)
   }
 
   public func changeTypingMethod(newMethod: TypingMethods) {
-    typingMethod = newMethod
-    engine = typingMethod == .telex ? Telex() : VNI()
-    newWord()
+    let detector = lock.withLockUnchecked { state -> SelectionDetector in
+      state.typingMethod = newMethod
+      state.engine = newMethod == .telex ? Telex() : VNI()
+      Self.resetWord(in: &state, storePrevious: false)
+      return state.selectionDetector
+    }
+    detector.invalidateCache()
   }
 
   /// Applies new engine options (foreign consonants, tone placement, spelling check).
   public func changeEngineConfig(_ config: EngineConfig) {
-    guard config != wordBuffer.config else { return }
-    wordBuffer.config = config
-    newWord()
+    let detector = lock.withLockUnchecked { state -> SelectionDetector? in
+      guard config != state.wordBuffer.config else { return nil }
+      state.wordBuffer.config = config
+      Self.resetWord(in: &state, storePrevious: false)
+      return state.selectionDetector
+    }
+    detector?.invalidateCache()
   }
 
   public func changeActiveApp(_ app: String) {
-    activeApp = app
-    sendingStrategy = compatibilityPolicy.replacementStrategy(for: app)
-    fixesAutocomplete = compatibilityPolicy.shouldFixAutocomplete(for: app)
-    smartHook?.noteAppChanged()
-    newWord()
+    let detector = lock.withLockUnchecked { state -> SelectionDetector in
+      state.activeApp = app
+      state.sendingStrategy = state.compatibilityPolicy.replacementStrategy(for: app)
+      state.fixesAutocomplete = state.compatibilityPolicy.shouldFixAutocomplete(for: app)
+      state.smartHook?.noteAppChanged()
+      Self.resetWord(in: &state, storePrevious: false)
+      return state.selectionDetector
+    }
+    detector.invalidateCache()
   }
 
   // MARK: - Word Operations (delegate to WordBuffer)
 
   public func newWord(storePrevious: Bool = false) {
-    if !storePrevious {
-      lastAutoFix = nil
-      smartHook?.noteHardReset()
+    let detector = lock.withLockUnchecked { state -> SelectionDetector in
+      Self.resetWord(in: &state, storePrevious: storePrevious)
+      return state.selectionDetector
     }
-    wordBuffer.newWord(storePrevious: storePrevious)
-    selectionDetector.invalidateCache()
+    detector.invalidateCache()
   }
 
   public func pop() -> Replacement {
-    return wordBuffer.pop(engine: engine)
+    lock.withLockUnchecked { state in
+      state.wordBuffer.pop(engine: state.engine)
+    }
   }
 
   public func push(char: Character) {
-    wordBuffer.push(char: char, engine: engine)
+    lock.withLockUnchecked { state in
+      state.wordBuffer.push(char: char, engine: state.engine)
+    }
   }
 
   // MARK: - Main Input Handler
 
   public func handleEvent(event: CGEvent) -> Unmanaged<CGEvent>? {
-    let inputEvent = KeyboardInputEvent(event: event, keyboardLayout: keyboardLayout)
+    let layout = lock.withLockUnchecked { $0.keyboardLayout }
+    let inputEvent = KeyboardInputEvent(event: event, keyboardLayout: layout)
     return handleInputEvent(inputEvent) == .handled ? nil : Unmanaged.passUnretained(event)
   }
 
   func handleInputEvent(_ event: KeyboardInputEvent) -> InputEventResult {
+    let (result, delivery, invalidateDetector) = lock.withLockUnchecked {
+      state -> (InputEventResult, PendingDelivery?, SelectionDetector?) in
+      Self.processInputEvent(event, state: &state)
+    }
+
+    if let delivery {
+      Self.executeDelivery(delivery)
+    }
+    invalidateDetector?.invalidateCache()
+    return result
+  }
+
+  // MARK: - Private Locked State Machine (never re-acquires `lock`)
+
+  private static func resetWord(in state: inout State, storePrevious: Bool) {
+    if !storePrevious {
+      state.lastAutoFix = nil
+      state.smartHook?.noteHardReset()
+    }
+    state.wordBuffer.newWord(storePrevious: storePrevious)
+  }
+
+  private static func executeDelivery(_ delivery: PendingDelivery) {
+    if delivery.checkAutocomplete && delivery.detector.hasHighlightedText() {
+      delivery.sender.sendSelectAndReplace(delivery.replacement, strategy: delivery.strategy)
+      delivery.detector.invalidateCache()
+    } else {
+      delivery.sender.sendReplacement(delivery.replacement, strategy: delivery.strategy)
+    }
+  }
+
+  private static func makeDelivery(
+    _ replacement: Replacement,
+    state: State,
+    checkAutocomplete: Bool
+  ) -> PendingDelivery {
+    PendingDelivery(
+      replacement: replacement,
+      strategy: state.sendingStrategy,
+      checkAutocomplete: checkAutocomplete && state.fixesAutocomplete,
+      sender: state.replacementSender,
+      detector: state.selectionDetector
+    )
+  }
+
+  private static func processInputEvent(
+    _ event: KeyboardInputEvent,
+    state: inout State
+  ) -> (InputEventResult, PendingDelivery?, SelectionDetector?) {
     // Option+Backspace deletes the whole word: capture it before clearing the buffer.
     if event.optionPressed && !event.commandPressed && !event.controlPressed,
-      keyboardLayout.mapTask(keyCode: event.keyCode) == .delete
+      state.keyboardLayout.mapTask(keyCode: event.keyCode) == .delete
     {
-      if !wordBuffer.transformed.isEmpty {
-        smartHook?.noteOptionBackspace(
-          raw: String(wordBuffer.keys),
-          output: wordBuffer.transformed,
-          appBundleId: activeApp
+      if !state.wordBuffer.transformed.isEmpty {
+        state.smartHook?.noteOptionBackspace(
+          raw: String(state.wordBuffer.keys),
+          output: state.wordBuffer.transformed,
+          appBundleId: state.activeApp
         )
       }
-      lastAutoFix = nil
-      wordBuffer.newWord(storePrevious: false)
-      selectionDetector.invalidateCache()
-      return .passThrough
+      state.lastAutoFix = nil
+      state.wordBuffer.newWord(storePrevious: false)
+      return (.passThrough, nil, state.selectionDetector)
     }
 
     // Handle modifier keys (Cmd, Ctrl, Alt) - clear word buffer
     if event.hasBypassModifier {
-      newWord()
-      return .passThrough
+      resetWord(in: &state, storePrevious: false)
+      return (.passThrough, nil, state.selectionDetector)
     }
 
     // Dispatch based on key type
-    if let taskKey = keyboardLayout.mapTask(keyCode: event.keyCode) {
-      return handleTaskKey(taskKey)
+    if let taskKey = state.keyboardLayout.mapTask(keyCode: event.keyCode) {
+      return handleTaskKey(taskKey, state: &state)
     }
 
     // Prefer what the active layout really types; fall back to the US key map only when the
@@ -470,20 +634,21 @@ class InputProcessor {
     let newChar =
       event.resolvedFromSystem
       ? event.character
-      : keyboardLayout.mapText(keyCode: event.keyCode, withShift: event.shifted)
+      : state.keyboardLayout.mapText(keyCode: event.keyCode, withShift: event.shifted)
     if let newChar {
-      return handleTextChar(newChar)
+      return handleTextChar(newChar, state: &state)
     }
 
     // Anything else (Page Up/Down, Forward Delete, Insert, non-Latin input, ...) may move the
     // caret or change the text, so the current word can no longer be trusted.
-    newWord()
-    return .passThrough
+    resetWord(in: &state, storePrevious: false)
+    return (.passThrough, nil, state.selectionDetector)
   }
 
-  // MARK: - Private Event Handlers
-
-  private func handleTaskKey(_ taskKey: TaskKey) -> InputEventResult {
+  private static func handleTaskKey(
+    _ taskKey: TaskKey,
+    state: inout State
+  ) -> (InputEventResult, PendingDelivery?, SelectionDetector?) {
     if InputProcessor.newWordTaskKeys.contains(taskKey) {
       let boundary: Character =
         switch taskKey {
@@ -491,94 +656,103 @@ class InputProcessor {
         case .enter: "\n"
         default: "\t"
         }
-      if taskKey == .space, trySmartGlide(boundaryChar: boundary) {
-        return .handled
+      if taskKey == .space, let delivery = trySmartGlide(boundaryChar: boundary, state: &state) {
+        return (.handled, delivery, state.selectionDetector)
       }
-      if tryRestoreInvalidFinalWord(
+      if let delivery = tryRestoreInvalidFinalWord(
         boundaryChar: boundary,
-        appendBoundaryInReplacement: taskKey == .space
+        appendBoundaryInReplacement: taskKey == .space,
+        state: &state
       ) {
-        return taskKey == .space ? .handled : .passThrough
+        return (taskKey == .space ? .handled : .passThrough, delivery, state.selectionDetector)
       }
-      smartHook?.noteWordCommitted(
-        raw: String(wordBuffer.keys),
-        output: wordBuffer.transformed,
+      state.smartHook?.noteWordCommitted(
+        raw: String(state.wordBuffer.keys),
+        output: state.wordBuffer.transformed,
         boundary: boundary,
-        appBundleId: activeApp
+        appBundleId: state.activeApp
       )
-      lastAutoFix = nil
-      newWord(storePrevious: true)
+      state.lastAutoFix = nil
+      resetWord(in: &state, storePrevious: true)
+      return (.passThrough, nil, state.selectionDetector)
     } else if taskKey == .delete {
-      if let fix = lastAutoFix,
-        wordBuffer.wordState.isBlank,
-        clock().timeIntervalSince(fix.timestamp) <= 3.0
+      if let fix = state.lastAutoFix,
+        state.wordBuffer.wordState.isBlank,
+        state.clock().timeIntervalSince(fix.timestamp) <= 3.0
       {
         let revert = Replacement.diff(
           from: fix.replacedWord + String(fix.boundaryChar),
           to: fix.originalWord + String(fix.boundaryChar)
         )
-        deliverReplacement(revert)
-        wordBuffer.previousWord = fix.originalSnapshot
-        lastAutoFix = nil
+        let delivery = makeDelivery(revert, state: state, checkAutocomplete: true)
+        state.wordBuffer.previousWord = fix.originalSnapshot
+        state.lastAutoFix = nil
         if let ruleId = fix.ruleId {
-          smartHook?.noteAutoUndone(ruleId: ruleId)
+          state.smartHook?.noteAutoUndone(ruleId: ruleId)
         }
-        return .handled
+        return (.handled, delivery, nil)
       }
 
-      lastAutoFix = nil
+      state.lastAutoFix = nil
       let isRestoringPreviousWord =
-        wordBuffer.wordState.isBlank && wordBuffer.willRestorePreviousWordOnPop
-      smartHook?.noteBackspace(
-        currentRaw: String(wordBuffer.keys),
-        currentOutput: wordBuffer.transformed,
+        state.wordBuffer.wordState.isBlank && state.wordBuffer.willRestorePreviousWordOnPop
+      state.smartHook?.noteBackspace(
+        currentRaw: String(state.wordBuffer.keys),
+        currentOutput: state.wordBuffer.transformed,
         isRestoringPreviousWord: isRestoringPreviousWord,
-        appBundleId: activeApp
+        appBundleId: state.activeApp
       )
-      let replacement = pop()
-      if !isRestoringPreviousWord && wordBuffer.wordState.isBlank && wordBuffer.keys.isEmpty {
-        smartHook?.noteWordDeletedToEmpty(appBundleId: activeApp)
+      let replacement = state.wordBuffer.pop(engine: state.engine)
+      if !isRestoringPreviousWord && state.wordBuffer.wordState.isBlank
+        && state.wordBuffer.keys.isEmpty
+      {
+        state.smartHook?.noteWordDeletedToEmpty(appBundleId: state.activeApp)
       }
       if !replacement.isEmpty {
-        replacementSender.sendReplacement(replacement, strategy: sendingStrategy)
-        return .handled
+        let delivery = makeDelivery(replacement, state: state, checkAutocomplete: false)
+        return (.handled, delivery, nil)
       }
+      return (.passThrough, nil, nil)
     } else {
       // Arrows, Home/End, Escape and F-keys: the caret or focus may have moved.
-      newWord()
+      resetWord(in: &state, storePrevious: false)
+      return (.passThrough, nil, state.selectionDetector)
     }
-    return .passThrough
   }
 
-  private func handleTextChar(_ newChar: Character) -> InputEventResult {
+  private static func handleTextChar(
+    _ newChar: Character,
+    state: inout State
+  ) -> (InputEventResult, PendingDelivery?, SelectionDetector?) {
     // Check if this is a word-ending character (punctuation, etc.) BEFORE processing
     if InputProcessor.newWordKeys.contains(newChar) {
       if InputProcessor.smartGlidePunctuation.contains(newChar),
-        trySmartGlide(boundaryChar: newChar)
+        let delivery = trySmartGlide(boundaryChar: newChar, state: &state)
       {
-        return .handled
+        return (.handled, delivery, state.selectionDetector)
       }
-      if tryRestoreInvalidFinalWord(
+      if let delivery = tryRestoreInvalidFinalWord(
         boundaryChar: newChar,
-        appendBoundaryInReplacement: true
+        appendBoundaryInReplacement: true,
+        state: &state
       ) {
-        return .handled
+        return (.handled, delivery, state.selectionDetector)
       }
-      smartHook?.noteWordCommitted(
-        raw: String(wordBuffer.keys),
-        output: wordBuffer.transformed,
+      state.smartHook?.noteWordCommitted(
+        raw: String(state.wordBuffer.keys),
+        output: state.wordBuffer.transformed,
         boundary: newChar,
-        appBundleId: activeApp
+        appBundleId: state.activeApp
       )
-      lastAutoFix = nil
-      newWord(storePrevious: true)
-      return .passThrough
+      state.lastAutoFix = nil
+      resetWord(in: &state, storePrevious: true)
+      return (.passThrough, nil, state.selectionDetector)
     }
 
-    lastAutoFix = nil
-    push(char: newChar)
-    if let toggle = wordBuffer.lastToggleToRaw {
-      smartHook?.noteToggleToRaw(
+    state.lastAutoFix = nil
+    state.wordBuffer.push(char: newChar, engine: state.engine)
+    if let toggle = state.wordBuffer.lastToggleToRaw {
+      state.smartHook?.noteToggleToRaw(
         beforeRaw: toggle.beforeRaw,
         beforeOutput: toggle.beforeOutput,
         afterOutput: toggle.afterOutput
@@ -586,134 +760,117 @@ class InputProcessor {
     }
 
     let replacement = Replacement.diff(
-      from: wordBuffer.lastTransformed, to: wordBuffer.transformed)
+      from: state.wordBuffer.lastTransformed, to: state.wordBuffer.transformed)
 
     // Nothing changed on screen (e.g. redundant horn key in "tuwow"): swallow without AX/poster work.
     if replacement.isEmpty {
-      return .handled
+      return (.handled, nil, nil)
     }
 
     // If the only change is the new character itself, let it pass through
     if replacement.deleteCount == 0 && replacement.insert == [newChar] {
-      return .passThrough
+      return (.passThrough, nil, nil)
     }
 
-    deliverReplacement(replacement)
-    return .handled
+    let delivery = makeDelivery(replacement, state: state, checkAutocomplete: true)
+    return (.handled, delivery, nil)
   }
 
-  private func trySmartGlide(boundaryChar: Character) -> Bool {
-    guard let hook = smartHook,
+  private static func trySmartGlide(
+    boundaryChar: Character,
+    state: inout State
+  ) -> PendingDelivery? {
+    guard let hook = state.smartHook,
       hook.isSmartGlideEnabled,
-      !wordBuffer.transformed.isEmpty
-    else { return false }
+      !state.wordBuffer.transformed.isEmpty
+    else { return nil }
 
-    let prevWord = hook.contextPreviousWord(for: activeApp)
+    let prevWord = hook.contextPreviousWord(for: state.activeApp)
     guard
       let match = hook.matchRule(
-        wordOutput: wordBuffer.transformed,
-        rawKeys: String(wordBuffer.keys),
-        appBundleId: activeApp,
+        wordOutput: state.wordBuffer.transformed,
+        rawKeys: String(state.wordBuffer.keys),
+        appBundleId: state.activeApp,
         previousWord: prevWord
       )
-    else { return false }
+    else { return nil }
 
-    let originalWord = wordBuffer.transformed
-    let originalSnapshot = wordBuffer.makeSnapshot()
+    let originalWord = state.wordBuffer.transformed
+    let originalSnapshot = state.wordBuffer.makeSnapshot()
     let replacement = Replacement.diff(
       from: originalWord,
       to: match.replacementText + String(boundaryChar)
     )
-    deliverReplacement(replacement)
+    let delivery = makeDelivery(replacement, state: state, checkAutocomplete: true)
 
-    lastAutoFix = AutoFixRecord(
+    state.lastAutoFix = AutoFixRecord(
       ruleId: match.ruleId,
       originalWord: originalWord,
       originalSnapshot: originalSnapshot,
       replacedWord: match.replacementText,
       boundaryChar: boundaryChar,
-      timestamp: clock()
+      timestamp: state.clock()
     )
     hook.noteWordCommitted(
-      raw: String(wordBuffer.keys),
+      raw: String(state.wordBuffer.keys),
       output: match.replacementText,
       boundary: boundaryChar,
-      appBundleId: activeApp
+      appBundleId: state.activeApp
     )
     if let ruleId = match.ruleId {
       hook.noteAutoApplied(ruleId: ruleId)
     }
-    wordBuffer.newWord(storePrevious: true)
-    selectionDetector.invalidateCache()
-    return true
+    state.wordBuffer.newWord(storePrevious: true)
+    return delivery
   }
 
   /// Auto-restores an unambiguously invalid final syllable back to its raw typed keys at a word
   /// boundary (Space, Enter, Tab, or punctuation).
-  private func tryRestoreInvalidFinalWord(
+  private static func tryRestoreInvalidFinalWord(
     boundaryChar: Character,
-    appendBoundaryInReplacement: Bool
-  ) -> Bool {
-    guard wordBuffer.config.spellingCheck,
-      wordBuffer.config.restoreInvalidWordOnSpace,
-      !wordBuffer.stopProcessing,
-      !wordBuffer.wordState.isBlank,
-      !(wordBuffer.wordState.circumflexOLocked
-        && wordBuffer.wordState.thanhPhanTieng.phuAmCuoi.isEmpty)
-    else { return false }
+    appendBoundaryInReplacement: Bool,
+    state: inout State
+  ) -> PendingDelivery? {
+    guard state.wordBuffer.config.spellingCheck,
+      state.wordBuffer.config.restoreInvalidWordOnSpace,
+      !state.wordBuffer.stopProcessing,
+      !state.wordBuffer.wordState.isBlank,
+      !(state.wordBuffer.wordState.circumflexOLocked
+        && state.wordBuffer.wordState.thanhPhanTieng.coda == .none)
+    else { return nil }
 
-    let rawKeys = String(wordBuffer.keys)
-    let originalWord = wordBuffer.transformed
+    let rawKeys = String(state.wordBuffer.keys)
+    let originalWord = state.wordBuffer.transformed
     guard !rawKeys.isEmpty,
       rawKeys != originalWord,
-      !TiengVietValidator.isValidFinalSyllable(wordBuffer.wordState)
-    else { return false }
+      !TiengVietValidator.isValidFinalSyllable(state.wordBuffer.wordState)
+    else { return nil }
 
-    let originalSnapshot = wordBuffer.makeSnapshot()
+    let originalSnapshot = state.wordBuffer.makeSnapshot()
     let target = appendBoundaryInReplacement ? rawKeys + String(boundaryChar) : rawKeys
     let replacement = Replacement.diff(from: originalWord, to: target)
-    deliverReplacement(replacement)
+    let delivery = makeDelivery(replacement, state: state, checkAutocomplete: true)
 
     if appendBoundaryInReplacement {
-      lastAutoFix = AutoFixRecord(
+      state.lastAutoFix = AutoFixRecord(
         ruleId: nil,
         originalWord: originalWord,
         originalSnapshot: originalSnapshot,
         replacedWord: rawKeys,
         boundaryChar: boundaryChar,
-        timestamp: clock()
+        timestamp: state.clock()
       )
     } else {
-      lastAutoFix = nil
+      state.lastAutoFix = nil
     }
 
-    wordBuffer.commitRestoredRawWord(rawKeys)
-    smartHook?.noteWordCommitted(
+    state.wordBuffer.commitRestoredRawWord(rawKeys)
+    state.smartHook?.noteWordCommitted(
       raw: rawKeys,
       output: rawKeys,
       boundary: boundaryChar,
-      appBundleId: activeApp
+      appBundleId: state.activeApp
     )
-    selectionDetector.invalidateCache()
-    return true
-  }
-
-  private func deliverReplacement(_ replacement: Replacement) {
-    if fixesAutocomplete && selectionDetector.hasHighlightedText() {
-      // For autocomplete-capable apps (browsers, etc.), use select-and-replace
-      // only when there is highlighted text (checked through a short throttle)
-      // typically inline autocomplete ghost text that backspace cannot reach.
-      // Shift+Left extends the existing selection so the replacement covers both
-      // the autocomplete text and the characters being modified.
-      //
-      // When there is no highlighted text (e.g. Google Docs canvas editor),
-      // fall through to the backspace path below. Canvas-based web editors
-      // ignore synthetic Shift+Left, so select-and-replace would leave the old
-      // characters behind.
-      replacementSender.sendSelectAndReplace(replacement, strategy: sendingStrategy)
-      selectionDetector.invalidateCache()
-    } else {
-      replacementSender.sendReplacement(replacement, strategy: sendingStrategy)
-    }
+    return delivery
   }
 }

@@ -5,11 +5,10 @@
 //  Created by KhanhIceTea on 27/02/2024.
 //
 
-import Defaults
 import Foundation
 
 /// TypingMethods - Các kiểu gõ tiếng Việt được hỗ trợ
-enum TypingMethods: String, CaseIterable, Defaults.Serializable {
+public enum TypingMethods: String, CaseIterable, Sendable {
   case telex = "Telex"
   case vni = "VNI"
 }
@@ -18,7 +17,7 @@ enum TypingMethods: String, CaseIterable, Defaults.Serializable {
 ///
 /// Mỗi phương thức gõ (Telex, VNI) cần triển khai protocol này
 /// để xử lý ký tự nhập vào và cập nhật trạng thái.
-protocol TypingMethod: Sendable {
+public protocol TypingMethod: Sendable {
   /// Xử lý ký tự nhập vào - trả về ý định rõ ràng để WordBuffer phản ứng.
   /// - Parameters:
   ///   - char: Ký tự vừa gõ
@@ -31,12 +30,12 @@ protocol TypingMethod: Sendable {
 
 extension TypingMethod {
   /// Thêm ký tự như bình thường (không áp dụng dấu).
-  func rawResult(_ newState: TiengVietState) -> TypingMethodResult {
+  public func rawResult(_ newState: TiengVietState) -> TypingMethodResult {
     newState.needsRecovery ? .recover(newState) : .insertRaw(newState)
   }
 
   /// Áp dụng hoặc hủy dấu thanh; bấm lại phím dấu đang có (liền kề hay cách quãng) sẽ hủy dấu và in phím thô.
-  func toneResult(
+  public func toneResult(
     _ state: TiengVietState,
     tone: DauThanh,
     char: Character
@@ -49,7 +48,7 @@ extension TypingMethod {
   }
 
   /// Áp dụng hoặc hủy dấu mũ/trăng; bấm lại phím dấu đang có sẽ hủy dấu và in phím thô.
-  func muResult(
+  public func muResult(
     _ state: TiengVietState,
     mu: DauMu,
     char: Character
@@ -62,7 +61,7 @@ extension TypingMethod {
   }
 
   /// Áp dụng hoặc hủy gạch ngang D (d ↔ đ); bấm lại khi đã có đ sẽ hủy đ và in phím thô.
-  func gachDResult(_ state: TiengVietState, char: Character) -> TypingMethodResult {
+  public func gachDResult(_ state: TiengVietState, char: Character) -> TypingMethodResult {
     if state.gachD {
       return .toggleToRaw(state.withGachD().push(char))
     }
@@ -72,7 +71,7 @@ extension TypingMethod {
 
   /// Dấu móc (ư, ơ). Móc "u" trước khi gõ "o" sẽ móc cả hai (tuwo → tươ); gõ phím móc thêm một lần
   /// trên "uo" chưa móc sau "o" (uwow, u7o7) giữ cả hai dấu móc thay vì hủy. Bấm lại sau đó sẽ hủy.
-  func hornResult(_ state: TiengVietState, char: Character) -> TypingMethodResult {
+  public func hornResult(_ state: TiengVietState, char: Character) -> TypingMethodResult {
     let thanhPhan = state.thanhPhanTieng
     if state.standaloneW {
       return .toggleToRaw(state.cancellingStandaloneW(char))
@@ -84,14 +83,14 @@ extension TypingMethod {
     if state.dauMu == .muMoc {
       return .toggleToRaw(state.withMu(.muMoc).push(char))
     }
-    let hasO = thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["o", "O"])
+    let hasO = thanhPhan.nucleus.containsO
     let newState = state.withMu(.muMoc, mocCaHai: !hasO, hornAfterO: hasO)
     return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
   }
 }
 
 /// Kết quả xử lý của engine cho một phím vừa nhập.
-enum TypingMethodResult: Sendable {
+public enum TypingMethodResult: Sendable {
   case insertRaw(TiengVietState)
   case applyMark(TiengVietState)
   case toggleToRaw(TiengVietState)

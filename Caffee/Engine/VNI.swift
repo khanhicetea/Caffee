@@ -5,38 +5,12 @@
 //  Created by KhanhIceTea on 17/02/2024.
 //
 
-/// VNI - Kiểu gõ tiếng Việt sử dụng phím số
-///
-/// Bảng phím VNI:
-/// ┌─────────────────────────────────────────────────────────┐
-/// │ Phím số đặt dấu thanh (Tone marks):                     │
-/// │   1 = sắc (´)  - ma1 → má                               │
-/// │   2 = huyền (`) - ma2 → mà                              │
-/// │   3 = hỏi (ˀ)  - ma3 → mả                               │
-/// │   4 = ngã (~)  - ma4 → mã                               │
-/// │   5 = nặng (.) - ma5 → mạ                               │
-/// ├─────────────────────────────────────────────────────────┤
-/// │ Phím số đặt dấu mũ (Diacritical marks):                 │
-/// │   6 = mũ (^) cho a, e, o → â, ê, ô                      │
-/// │       Ví dụ: a6 → â, e6 → ê, o6 → ô                     │
-/// │   7 = móc (horn) cho u, o → ư, ơ                        │
-/// │       Ví dụ: u7 → ư, o7 → ơ                             │
-/// │   8 = trăng (breve) cho a → ă                           │
-/// │       Ví dụ: a8 → ă                                     │
-/// ├─────────────────────────────────────────────────────────┤
-/// │ Phím đặc biệt:                                          │
-/// │   9 = gạch ngang (stroke) cho d → đ                     │
-/// │       Ví dụ: d9i → đi                                   │
-/// └─────────────────────────────────────────────────────────┘
-///
-/// Quy tắc hủy dấu (gõ đúp):
-/// - Gõ đúp phím số (11, 22, 33, 44, 55, 88) → hủy dấu, in số
-/// - a66, o66, e66 → hủy dấu mũ, in số 6
-/// - d99 → hủy gạch ngang, in số 9
-
 import Foundation
 
-struct VNI: TypingMethod {
+/// VNI - Kiểu gõ tiếng Việt sử dụng phím số
+public struct VNI: TypingMethod {
+
+  public init() {}
 
   // MARK: - TypingMethod Protocol
 
@@ -55,13 +29,13 @@ struct VNI: TypingMethod {
 
     // Xử lý d9 → đ (phím 9 khi âm tiết bắt đầu bằng d)
     if let chuCaiDau = state.chuKhongDau.first,
-      (char == "9") && (chuCaiDau == "d" || chuCaiDau == "D")
+      char == "9" && (chuCaiDau == "d" || chuCaiDau == "D")
     {
       return gachDResult(state, char: char)
     }
 
     // Xử lý các phím số dấu (chỉ khi đã có nguyên âm)
-    if !thanhPhan.nguyenAm.isEmpty {
+    if thanhPhan.nucleus != .none {
       switch char {
       // Phím dấu thanh: 1=sắc, 2=huyền, 3=hỏi, 4=ngã, 5=nặng
       case "1":
@@ -86,19 +60,19 @@ struct VNI: TypingMethod {
 
       // Phím 6: dấu mũ (^) cho a, e, o → â, ê, ô
       case "6":
-        if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["a", "A", "o", "O", "e", "E"]) {
+        if thanhPhan.nucleus.acceptsMu(.muUp) {
           return muResult(state, mu: .muUp, char: char)
         }
 
       // Phím 7: dấu móc (horn) cho u, o → ư, ơ
       case "7":
-        if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["u", "o", "U", "O"]) {
+        if thanhPhan.nucleus.acceptsMu(.muMoc) {
           return hornResult(state, char: char)
         }
 
       // Phím 8: dấu trăng (breve) cho a → ă
       case "8":
-        if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["a", "A"]) {
+        if thanhPhan.nucleus.acceptsMu(.muNgua) {
           return muResult(state, mu: .muNgua, char: char)
         }
 
@@ -113,6 +87,6 @@ struct VNI: TypingMethod {
 
   /// Xóa ký tự cuối cùng
   public func pop(state: TiengVietState) -> TiengVietState {
-    return state.pop()
+    state.pop()
   }
 }

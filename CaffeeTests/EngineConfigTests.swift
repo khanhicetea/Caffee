@@ -95,22 +95,28 @@ final class EngineConfigTests: XCTestCase {
     XCTAssertEqual(type("tieengs", config: unchecked), "tiếng")
   }
 
-  // MARK: - Generated case variants
+  // MARK: - Flat Case-Insensitive ASCII Trie & Parser
 
-  func testGeneratedCaseVariantsCoverEveryCasing() {
-    XCTAssertEqual(TiengViet.PhuAmGhep.count, 48)
-    XCTAssertEqual(TiengViet.PhuAmCuoi.count, 22)
-    XCTAssertEqual(TiengViet.NguyenAmGhep.count, 176)
-    XCTAssertEqual(TiengViet.NguyenAmUO, ["uo", "uoi", "uou"])
-    XCTAssertTrue(TiengVietParser.parse(Array("TUOi")).chuaNguyenAmUO)
-    XCTAssertTrue(TiengViet.PhuAmGhep.contains("nGH"))
-    XCTAssertTrue(TiengViet.NguyenAmGhep.contains("uOI"))
+  func testFlatASCIITrieHandlesMixedCaseWithoutVariantExplosion() {
+    let onsetTrie = TiengViet.phuAmDauTrie(allowForeign: false)
+    XCTAssertEqual(onsetTrie.findLongestPrefix(in: "nGH"), "nGH")
+    XCTAssertEqual(onsetTrie.findLongestPrefix(in: "TrUOWNG"), "Tr")
+    XCTAssertEqual(TiengViet.NguyenAmTrie.findLongestPrefix(in: "uOI"), "uOI")
+    XCTAssertEqual(TiengViet.PhuAmCuoiTrie.findLongestPrefix(in: "Nh"), "Nh")
+
+    let parsed = TiengVietParser.parse(Array("TUOi"))
+    XCTAssertEqual(parsed.onset, .t)
+    XCTAssertEqual(parsed.nucleus, .uoi)
+    XCTAssertTrue(parsed.chuaNguyenAmUO)
+    XCTAssertLessThan(onsetTrie.nodeCount, 40)
   }
 
-  func testCaseVariantsAreSortedLongestFirst() {
-    let lengths = TiengViet.NguyenAmGhep.map(\.count)
-    XCTAssertEqual(lengths, lengths.sorted(by: >))
-    XCTAssertEqual(caseVariants(of: ["ng"]), ["NG", "Ng", "nG", "ng"])
+  func testFlatASCIITriePrefersLongestPrefix() {
+    let onsetTrie = TiengViet.phuAmDauTrie(allowForeign: false)
+    XCTAssertEqual(onsetTrie.findLongestPrefix(in: "nghia"), "ngh")
+    XCTAssertEqual(onsetTrie.findLongestPrefix(in: "ngay"), "ng")
+    XCTAssertEqual(TiengViet.NguyenAmTrie.findLongestPrefix(in: "uoi"), "uoi")
+    XCTAssertEqual(TiengViet.PhuAmCuoiTrie.findLongestPrefix(in: "ng"), "ng")
   }
 
   func testTelexStandaloneWFollowsConfig() {

@@ -2,163 +2,215 @@
 //  TiengVietValidator.swift
 //  Caffee
 //
-//  Kiểm tra tính hợp lệ của âm tiết tiếng Việt
+//  Kiểm tra tính hợp lệ của âm tiết tiếng Việt (zero-allocation enum & bitmask rules)
 //
 
 import Foundation
+
+/// Compact representation of a nucleus after applying `(dauMu, mocCaHai, hasCoda)` — computed
+/// without cloning `ThanhPhanTieng` or allocating strings.
+public enum MarkedNucleus: Equatable, Hashable, Sendable {
+  /// No diacritic was applied to any vowel in the nucleus.
+  case bare(Nucleus)
+  /// Applying the diacritic produced an invalid marked vowel cluster (e.g. `hôa`, `ôe`, `ưy`).
+  case invalid
+
+  // The 29 valid marked nuclei in Vietnamese (including intermediate typing steps):
+  case aBreve  // ă
+  case aHat  // â
+  case eHat  // ê
+  case oHat  // ô
+  case oHorn  // ơ
+  case uHorn  // ư
+  case auHat  // âu
+  case ayHat  // ây
+  case euHat  // êu
+  case oiHat  // ôi
+  case oiHorn  // ơi
+  case uaHorn  // ưa
+  case uiHorn  // ưi
+  case uuHorn  // ưu
+  case ieHat  // iê
+  case yeHat  // yê
+  case uoHat  // uô
+  case uoDoubleHorn  // ươ
+  case uoSingleHorn  // uơ
+  case oaBreve  // oă
+  case uaHat  // uâ
+  case ueHat  // uê
+  case ieuHat  // iêu
+  case yeuHat  // yêu
+  case uoiHat  // uôi
+  case uoiHorn  // ươi
+  case uouHorn  // ươu
+  case uayHat  // uây
+  case uyeHat  // uyê
+
+  /// Resolves the marked nucleus produced by `TiengVietTransformer.apDungDauMu` without
+  /// mutating or copying character arrays.
+  public static func resolve(
+    nucleus: Nucleus,
+    dauMu: DauMu,
+    mocCaHai: Bool,
+    hasCoda: Bool
+  ) -> MarkedNucleus {
+    switch dauMu {
+    case .khongMu:
+      return .bare(nucleus)
+
+    case .muUp:
+      switch nucleus {
+      case .a: return .aHat
+      case .e: return .eHat
+      case .o: return .oHat
+      case .au: return .auHat
+      case .ay: return .ayHat
+      case .eu: return .euHat
+      case .oi: return .oiHat
+      case .ie: return .ieHat
+      case .ye: return .yeHat
+      case .uo: return .uoHat
+      case .ua: return .uaHat
+      case .ue: return .ueHat
+      case .ieu: return .ieuHat
+      case .yeu: return .yeuHat
+      case .uoi: return .uoiHat
+      case .uay: return .uayHat
+      case .uye: return .uyeHat
+      default:
+        return nucleus.acceptsMu(.muUp) ? .invalid : .bare(nucleus)
+      }
+
+    case .muMoc:
+      switch nucleus {
+      case .o: return .oHorn
+      case .u: return .uHorn
+      case .oi: return .oiHorn
+      case .ua: return .uaHorn
+      case .ui: return .uiHorn
+      case .uu: return hasCoda ? .invalid : .uuHorn
+      case .uo: return (hasCoda || mocCaHai) ? .uoDoubleHorn : .uoSingleHorn
+      case .uoi: return .uoiHorn
+      case .uou: return .uouHorn
+      default:
+        return nucleus.acceptsMu(.muMoc) ? .invalid : .bare(nucleus)
+      }
+
+    case .muNgua:
+      switch nucleus {
+      case .a: return .aBreve
+      case .oa: return .oaBreve
+      default:
+        return nucleus.acceptsMu(.muNgua) ? .invalid : .bare(nucleus)
+      }
+    }
+  }
+}
 
 /// TiengVietValidator - Kiểm tra cấu trúc âm tiết tiếng Việt
 ///
 /// Phát hiện khi đầu vào không thể tạo thành âm tiết tiếng Việt hợp lệ,
 /// kích hoạt recovery về chuỗi gốc.
-enum TiengVietValidator {
+public enum TiengVietValidator {
 
-  // MARK: - Bảng kết hợp nguyên âm + phụ âm cuối hợp lệ
+  // MARK: - Coda Bitmasks (Zero Set/Dictionary Hashing)
 
-  /// Quy tắc kết hợp nguyên âm với phụ âm cuối theo ngữ âm học tiếng Việt
-  ///
-  /// Key: nguyên âm (chữ thường)
-  /// Value: tập hợp phụ âm cuối hợp lệ
-  ///
-  /// Ghi chú: Hầu hết nguyên âm ghép (ai, ao, au, ay, âu, ây, eo, êu, oi, ôi, ơi, ui, ưi, ưu...)
-  /// KHÔNG có phụ âm cuối - chúng là nhân âm tiết hoàn chỉnh.
-  static let ValidVowelEndings: [String: Set<String>] = [
-    // Nguyên âm đơn - có thể kết hợp với nhiều phụ âm cuối
-    "a": ["c", "ch", "m", "n", "ng", "nh", "p", "t"],
-    "ă": ["c", "m", "n", "ng", "p", "t"],
-    "â": ["c", "m", "n", "ng", "p", "t"],
-    "e": ["c", "m", "n", "ng", "p", "t"],  // xẻng, kẻng, leng keng
-    "ê": ["c", "ch", "m", "n", "nh", "p", "t"],
-    "i": ["c", "ch", "m", "n", "nh", "p", "t"],
-    "o": ["c", "m", "n", "ng", "p", "t"],
-    "ô": ["c", "m", "n", "ng", "p", "t"],
-    "ơ": ["m", "n", "p", "t"],
-    "u": ["c", "m", "n", "ng", "p", "t"],
-    "ư": ["c", "m", "n", "ng", "p", "t"],
-    "y": ["c", "ch", "m", "n", "nh", "p", "t"],
+  private enum CodaMask {
+    static let c: UInt8 = Coda.c.bit
+    static let ch: UInt8 = Coda.ch.bit
+    static let m: UInt8 = Coda.m.bit
+    static let n: UInt8 = Coda.n.bit
+    static let ng: UInt8 = Coda.ng.bit
+    static let nh: UInt8 = Coda.nh.bit
+    static let p: UInt8 = Coda.p.bit
+    static let t: UInt8 = Coda.t.bit
 
-    // Nguyên âm ghép CÓ THỂ có phụ âm cuối
-    // iê/ie - tiếng, biết, kiếm, điện...
-    "iê": ["c", "m", "n", "ng", "p", "t"],
-    "ie": ["c", "m", "n", "ng", "p", "t"],
+    static let all: UInt8 = c | ch | m | n | ng | nh | p | t
+    static let back: UInt8 = c | m | n | ng | p | t
+    static let front: UInt8 = c | ch | m | n | nh | p | t
+    static let mnpt: UInt8 = m | n | p | t
+    static let none: UInt8 = 0
+  }
 
-    // uô - cuốc, muốn, buồng...
-    "uô": ["c", "m", "n", "ng", "p", "t"],
-    "uo": ["c", "m", "n", "ng", "p", "t"],
+  /// Returns the bitmask of valid codas for a resolved `MarkedNucleus`.
+  @inline(__always)
+  private static func validCodaMask(for marked: MarkedNucleus) -> UInt8 {
+    switch marked {
+    // Single vowels
+    case .bare(.a): CodaMask.all
+    case .aBreve, .aHat: CodaMask.back
+    case .bare(.e): CodaMask.back
+    case .eHat, .bare(.i), .bare(.y): CodaMask.front
+    case .bare(.o), .oHat, .bare(.u), .uHorn: CodaMask.back
+    case .oHorn: CodaMask.mnpt
 
-    // ươ - lướt, mượn, hương...
-    "ươ": ["c", "m", "n", "ng", "p", "t"],
+    // Compound nuclei that accept codas
+    case .ieHat, .bare(.ie): CodaMask.back
+    case .uoHat, .bare(.uo), .uoDoubleHorn: CodaMask.back
+    case .bare(.oa): CodaMask.all
+    case .oaBreve: CodaMask.back
+    case .bare(.oe): CodaMask.n | CodaMask.ng | CodaMask.t
+    case .bare(.oo): CodaMask.c | CodaMask.n | CodaMask.ng
+    case .uaHat: CodaMask.n | CodaMask.ng | CodaMask.t
+    case .ueHat, .bare(.ue): CodaMask.c | CodaMask.ch | CodaMask.n | CodaMask.nh
+    case .bare(.uy): CodaMask.c | CodaMask.ch | CodaMask.n | CodaMask.nh | CodaMask.p | CodaMask.t
+    case .uyeHat, .bare(.uye): CodaMask.n | CodaMask.t
+    case .yeHat, .bare(.ye): CodaMask.m | CodaMask.n | CodaMask.ng | CodaMask.p | CodaMask.t
 
-    // oa - hoạch, toàn, khoang, loan...
-    "oa": ["c", "ch", "m", "n", "ng", "nh", "p", "t"],
+    // Empty nucleus (onset-only intermediate state) does not fail vowel-coda check
+    case .bare(.none): CodaMask.all
 
-    // oă - xoắn, loắt...
-    "oă": ["c", "m", "n", "ng", "p", "t"],
+    // Complete diphthongs/triphthongs and invalid marked nuclei accept no coda
+    default: CodaMask.none
+    }
+  }
 
-    // oe - hoen, khoét, loẻng, xoẻng
-    "oe": ["n", "ng", "t"],
-
-    // oo - boong, xoong, soóc ("n" là bước trung gian của "ng")
-    "oo": ["c", "n", "ng"],
-
-    // uâ - luật, xuân, khuâng...
-    "uâ": ["n", "ng", "t"],
-
-    // uê - huệch, tuềnh... (hiếm); "ue" là bước trung gian khi gõ dấu mũ sau cùng
-    "uê": ["c", "ch", "n", "nh"],
-    "ue": ["c", "ch", "n", "nh"],
-
-    // uy - huynh, quýt...
-    "uy": ["c", "ch", "n", "nh", "p", "t"],
-
-    // uyê - khuyên, duyệt...
-    "uyê": ["n", "t"],
-    "uye": ["n", "t"],
-
-    // yê - yến, yêm, yểng...
-    "yê": ["m", "n", "ng", "p", "t"],
-    "ye": ["m", "n", "ng", "p", "t"],
-
-    // Nguyên âm ghép KHÔNG có phụ âm cuối (tập rỗng)
-    // Đây là các nhân âm tiết hoàn chỉnh
-    "ai": [],
-    "ao": [],
-    "au": [],
-    "ay": [],
-    "âu": [],
-    "ây": [],
-    "eo": [],
-    "eu": [],
-    "êu": [],
-    "ia": [],
-    "iu": [],
-    "oi": [],
-    "ôi": [],
-    "ơi": [],
-    "ua": [],
-    "uya": [],
-    "uơ": [],
-    "ui": [],
-    "uu": [],
-    "ưa": [],
-    "ưi": [],
-    "ươi": [],
-    "ưu": [],
-    "ieu": [], "iêu": [], "yeu": [], "yêu": [],
-    "oai": [], "oao": [], "oay": [], "oeo": [],
-    "uay": [], "uây": [], "uoi": [], "uôi": [], "uou": [], "ươu": [], "uyu": [],
-    // yu chỉ xuất hiện sau "qu" (quỵu) và không nhận phụ âm cuối
-    "yu": [],
-  ]
-
-  /// Mọi nguyên âm có dấu mũ/móc/trăng xuất hiện trong âm tiết tiếng Việt, kể cả các bước trung
-  /// gian khi gõ (uâ trước khi có "n", ươ trước khi có "i"...). Dấu đặt vào nguyên âm khác
-  /// (hôa, ôe, ưy...) là không hợp lệ.
-  static let ValidNguyenAmCoMu: Set<String> = [
-    "ă", "â", "ê", "ô", "ơ", "ư",
-    "âu", "ây", "êu", "ôi", "ơi", "ưa", "ưi", "ưu",
-    "iê", "yê", "uô", "ươ", "uơ", "oă", "uâ", "uê",
-    "iêu", "yêu", "uôi", "ươi", "ươu", "uây", "uyê",
-  ]
-
-  /// Phụ âm cuối tắc: âm tiết kết thúc bằng các phụ âm này chỉ mang thanh sắc hoặc nặng
-  static let PhuAmCuoiTac: Set<String> = ["c", "ch", "p", "t"]
-
-  /// Nguyên âm ghép chưa hoàn chỉnh (thiếu dấu mũ/móc) không thể kết thúc một âm tiết tiếng Việt.
-  /// Ngoại lệ duy nhất: `ie` có phụ âm cuối đứng sau `g` (như `gièm`, `giẹp`, khi `gi` tách thành
-  /// `g` + `ie` + phụ âm cuối).
-  private static let IncompleteBareNuclei: Set<String> = [
-    "ie", "ye", "ue", "eu", "uu", "uo",
-    "ieu", "yeu", "uoi", "uou", "uye", "uay",
-  ]
+  /// Nguyên âm ghép chưa hoàn chỉnh (thiếu dấu mũ/móc) không thể kết thúc âm tiết tiếng Việt.
+  @inline(__always)
+  private static func isIncompleteBare(_ marked: MarkedNucleus) -> Bool {
+    switch marked {
+    case .bare(.ie), .bare(.ye), .bare(.ue), .bare(.eu), .bare(.uu), .bare(.uo),
+      .bare(.ieu), .bare(.yeu), .bare(.uoi), .bare(.uou), .bare(.uye), .bare(.uay):
+      true
+    default:
+      false
+    }
+  }
 
   /// Nguyên âm có dấu phụ bắt buộc phải có phụ âm cuối (không tồn tại âm tiết mở).
-  private static let MarkedNucleiRequiringCoda: Set<String> = [
-    "ă", "â", "oă", "uâ", "iê", "yê", "uô", "ươ", "uyê",
-  ]
-
-  /// Phụ âm đầu hợp lệ trước vần đệm `oe` (phân biệt `đ` với `d`).
-  private static let ValidOeOnsets: Set<String> = [
-    "", "h", "kh", "l", "ng", "nh", "t", "th", "x", "ch", "đ", "tr", "qu",
-  ]
-
-  /// Phụ âm đầu ngoại lai (chỉ hợp lệ khi bật `allowForeignConsonants`).
-  private static let ForeignOnsets: Set<String> = ["f", "j", "w", "z"]
+  @inline(__always)
+  private static func requiresCoda(_ marked: MarkedNucleus) -> Bool {
+    switch marked {
+    case .aBreve, .aHat, .oaBreve, .uaHat, .ieHat, .yeHat, .uoHat, .uoDoubleHorn, .uyeHat:
+      true
+    default:
+      false
+    }
+  }
 
   // MARK: - Phương thức kiểm tra
 
   /// Kiểm tra âm tiết có cần recovery không (không hợp lệ tiếng Việt)
-  /// - Parameters:
-  ///   - thanhPhan: Các thành phần âm tiết đã phân tích
-  ///   - dauMu: Dấu mũ hiện tại (mũ, móc, trăng)
-  ///   - dauThanh: Dấu thanh hiện tại
-  ///   - mocCaHai: Móc cả "u" lẫn "o" của nhóm "uo"
-  /// - Returns: true nếu âm tiết không hợp lệ và cần recovery
-  static func needsRecovery(
+  public static func needsRecovery(
     _ thanhPhan: ThanhPhanTieng,
     dauMu: DauMu = .khongMu,
     dauThanh: DauThanh = .bang,
     mocCaHai: Bool = false
+  ) -> Bool {
+    let marked = MarkedNucleus.resolve(
+      nucleus: thanhPhan.nucleus,
+      dauMu: dauMu,
+      mocCaHai: mocCaHai,
+      hasCoda: thanhPhan.coda != .none
+    )
+    return needsRecovery(thanhPhan, markedNucleus: marked, dauThanh: dauThanh)
+  }
+
+  @inline(__always)
+  private static func needsRecovery(
+    _ thanhPhan: ThanhPhanTieng,
+    markedNucleus: MarkedNucleus,
+    dauThanh: DauThanh
   ) -> Bool {
     // Trường hợp 1: Có ký tự thừa (conLai) không khớp mẫu tiếng Việt
     if !thanhPhan.conLai.isEmpty {
@@ -168,44 +220,38 @@ enum TiengVietValidator {
     // Trường hợp 2: Phụ âm đầu không đi với nguyên âm ("q" luôn đi với "u"; "c" không đứng
     // trước e, ê, i, y; "ng" không đứng trước e, ê, i; "gh", "ngh" chỉ đứng trước e, ê, i).
     // Không kiểm tra "k" vì có địa danh như Bắc Kạn, Kon Tum.
-    let nguyenAm = String(thanhPhan.nguyenAm).lowercased()
-    if let dauNguyenAm = nguyenAm.first {
-      switch String(thanhPhan.phuAmDau).lowercased() {
-      case "q":
+    if thanhPhan.nucleus != .none {
+      switch thanhPhan.onset {
+      case .q:
         return true
-      case "c":
-        if dauNguyenAm == "e" || dauNguyenAm == "i" || dauNguyenAm == "y" { return true }
-      case "ng":
-        if dauNguyenAm == "e" || dauNguyenAm == "i" { return true }
-      case "gh", "ngh":
-        if dauNguyenAm != "e" && dauNguyenAm != "i" { return true }
+      case .c:
+        if thanhPhan.nucleus.startsWithEOrIOrY { return true }
+      case .ng:
+        if thanhPhan.nucleus.startsWithEOrI { return true }
+      case .gh, .ngh:
+        if !thanhPhan.nucleus.startsWithEOrI { return true }
       default:
         break
       }
     }
 
     // Trường hợp 4: Nguyên âm sau khi đặt dấu mũ (đúng như người dùng sẽ thấy) phải tồn tại
-    var coMu = thanhPhan
-    TiengVietTransformer.apDungDauMu(vaoTieng: &coMu, dauMu: dauMu, mocCaHai: mocCaHai)
-    let nguyenAmCoMu = String(coMu.nguyenAm).lowercased()
-    if nguyenAmCoMu != nguyenAm && !ValidNguyenAmCoMu.contains(nguyenAmCoMu) {
+    if markedNucleus == .invalid {
       return true
     }
 
     // Trường hợp 5: Kiểm tra kết hợp nguyên âm + phụ âm cuối
-    if !thanhPhan.phuAmCuoi.isEmpty {
-      let phuAmCuoi = String(thanhPhan.phuAmCuoi).lowercased()
-
+    if thanhPhan.coda != .none {
       // Phụ âm cuối tắc không mang thanh huyền, hỏi, ngã (text → tẽt là sai).
       // Thanh ngang vẫn hợp lệ vì đó là bước trung gian (tet → tết).
-      if PhuAmCuoiTac.contains(phuAmCuoi), [.huyen, .hoi, .nga].contains(dauThanh) {
+      if thanhPhan.coda.isStop,
+        dauThanh == .huyen || dauThanh == .hoi || dauThanh == .nga
+      {
         return true
       }
 
-      // Ưu tiên quy tắc của nguyên âm đã có dấu mũ ("ua" không có phụ âm cuối, "uâ" thì có),
-      // sau đó tới nguyên âm gốc. Phụ âm cuối luôn hợp lệ vì được tách bằng trie.
-      if let validEndings = ValidVowelEndings[nguyenAmCoMu] ?? ValidVowelEndings[nguyenAm],
-        !validEndings.contains(phuAmCuoi)
+      if thanhPhan.nucleus != .none,
+        (validCodaMask(for: markedNucleus) & thanhPhan.coda.bit) == 0
       {
         return true
       }
@@ -215,11 +261,7 @@ enum TiengVietValidator {
   }
 
   /// Kiểm tra âm tiết hoàn chỉnh khi kết thúc từ (Space, Enter, Tab, dấu câu).
-  ///
-  /// Khác với `needsRecovery` (cho phép các bước gõ trung gian như `ie`, `ue`, `uo`, phụ âm tắc
-  /// thanh ngang để hỗ trợ gõ dấu tự do), hàm này chỉ chạy khi kết thúc từ nên loại bỏ được các
-  /// âm tiết chắc chắn không hợp lệ trong tiếng Việt mà không bao giờ từ chối âm tiết hợp lệ nào.
-  static func isValidFinalSyllable(_ state: TiengVietState) -> Bool {
+  public static func isValidFinalSyllable(_ state: TiengVietState) -> Bool {
     isValidFinalSyllable(
       state.thanhPhanTieng,
       dauMu: state.dauMu,
@@ -230,7 +272,7 @@ enum TiengVietValidator {
     )
   }
 
-  static func isValidFinalSyllable(
+  public static func isValidFinalSyllable(
     _ thanhPhan: ThanhPhanTieng,
     dauMu: DauMu = .khongMu,
     dauThanh: DauThanh = .bang,
@@ -238,48 +280,47 @@ enum TiengVietValidator {
     allowForeignConsonants: Bool = false,
     gachD: Bool = false
   ) -> Bool {
-    // 1. Phải có nguyên âm và vượt qua kiểm tra giữa từ
-    guard !thanhPhan.nguyenAm.isEmpty else { return false }
-    if needsRecovery(thanhPhan, dauMu: dauMu, dauThanh: dauThanh, mocCaHai: mocCaHai) {
+    // 1. Phải có nguyên âm và vượt qua kiểm tra giữa từ (chỉ resolve MarkedNucleus một lần)
+    guard thanhPhan.nucleus != .none else { return false }
+
+    let hasCoda = thanhPhan.coda != .none
+    let marked = MarkedNucleus.resolve(
+      nucleus: thanhPhan.nucleus,
+      dauMu: dauMu,
+      mocCaHai: mocCaHai,
+      hasCoda: hasCoda
+    )
+    if needsRecovery(thanhPhan, markedNucleus: marked, dauThanh: dauThanh) {
       return false
     }
 
-    let phuAmDau = String(thanhPhan.phuAmDau).lowercased()
-    if !allowForeignConsonants && ForeignOnsets.contains(phuAmDau) {
+    if !allowForeignConsonants && thanhPhan.onset.isForeign {
       return false
     }
-
-    var coMu = thanhPhan
-    TiengVietTransformer.apDungDauMu(vaoTieng: &coMu, dauMu: dauMu, mocCaHai: mocCaHai)
-    let nguyenAmCoMu = String(coMu.nguyenAm).lowercased()
-    let phuAmCuoi = String(thanhPhan.phuAmCuoi).lowercased()
 
     // 2. Nguyên âm ghép chưa hoàn chỉnh (thiếu dấu mũ/móc) không thể kết thúc âm tiết.
     // Ngoại lệ: `gièm`, `giẹp` (tách thành `g` + `ie` + phụ âm cuối).
-    if IncompleteBareNuclei.contains(nguyenAmCoMu) {
-      if !(nguyenAmCoMu == "ie" && phuAmDau == "g" && !phuAmCuoi.isEmpty) {
+    if isIncompleteBare(marked) {
+      if !(marked == .bare(.ie) && thanhPhan.onset == .g && hasCoda) {
         return false
       }
     }
 
     // 3. Nguyên âm có dấu phụ bắt buộc phải có phụ âm cuối (không tồn tại âm tiết mở)
-    if phuAmCuoi.isEmpty && MarkedNucleiRequiringCoda.contains(nguyenAmCoMu) {
+    if !hasCoda && requiresCoda(marked) {
       return false
     }
 
     // 4. Phụ âm cuối tắc (c, ch, p, t) bắt buộc phải mang thanh sắc hoặc nặng
-    if !phuAmCuoi.isEmpty && PhuAmCuoiTac.contains(phuAmCuoi) {
+    if thanhPhan.coda.isStop {
       if dauThanh != .sac && dauThanh != .nang {
         return false
       }
     }
 
     // 5. Vần đệm `oe` chỉ hợp lệ sau các phụ âm đầu có `oe` trong tiếng Việt
-    if nguyenAmCoMu == "oe" {
-      let effectiveOnset = (gachD && phuAmDau == "d") ? "đ" : phuAmDau
-      if !ValidOeOnsets.contains(effectiveOnset) {
-        return false
-      }
+    if marked == .bare(.oe) && !thanhPhan.onset.isValidBeforeOe(gachD: gachD) {
+      return false
     }
 
     return true

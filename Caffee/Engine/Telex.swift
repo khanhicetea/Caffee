@@ -5,43 +5,12 @@
 //  Created by KhanhIceTea on 17/02/2024.
 //
 
-/// Telex - Kiểu gõ tiếng Việt phổ biến nhất
-///
-/// Bảng phím Telex:
-/// ┌─────────────────────────────────────────────────────────┐
-/// │ Phím dấu thanh (Tone marks):                            │
-/// │   s = sắc (´)  - má                                     │
-/// │   f = huyền (`) - mà                                    │
-/// │   r = hỏi (ˀ)  - mả                                     │
-/// │   x = ngã (~)  - mã                                     │
-/// │   j = nặng (.) - mạ                                     │
-/// ├─────────────────────────────────────────────────────────┤
-/// │ Phím dấu mũ (Diacritical marks):                        │
-/// │   aa = â (mũ)         - cân                             │
-/// │   ee = ê (mũ)         - bên                             │
-/// │   oo = ô (mũ)         - tôi                             │
-/// │   aw = ă (trăng)      - ăn                              │
-/// │   ow = ơ (móc)        - ơi                              │
-/// │   uw = ư (móc)        - ưa                              │
-/// │   w  = ơ/ư tùy ngữ cảnh - tươi = tuowi                  │
-/// ├─────────────────────────────────────────────────────────┤
-/// │ Phím đặc biệt:                                          │
-/// │   dd = đ (gạch ngang) - đi                              │
-/// └─────────────────────────────────────────────────────────┘
-///
-/// Quy tắc hủy dấu (gõ đúp):
-/// - Gõ đúp phím dấu thanh (ss, ff, rr, xx, jj) → hủy dấu, in ký tự gốc
-/// - Gõ đúp nguyên âm sau khi đã có (aaa, ooo, eee) → in nguyên âm thường
-/// - Gõ ww → hủy dấu móc/trăng
-
 import Foundation
 
-struct Telex: TypingMethod {
+/// Telex - Kiểu gõ tiếng Việt phổ biến nhất
+public struct Telex: TypingMethod {
 
-  /// Các phụ âm đầu không thể đứng trước nguyên âm `ư` khi gõ `w` đứng riêng.
-  private static let invalidOnsetsBeforeStandaloneU: Set<String> = [
-    "q", "qu", "gh", "ngh", "z", "w", "j", "f",
-  ]
+  public init() {}
 
   // MARK: - TypingMethod Protocol
 
@@ -68,14 +37,14 @@ struct Telex: TypingMethod {
     // Phím w đứng riêng khi chưa có nguyên âm (w → ư, tw → tư, ngw → ngư, ddw → đư)
     if state.config.telexStandaloneW,
       char == "w" || char == "W",
-      thanhPhan.nguyenAm.isEmpty,
-      Self.canPrecedeStandaloneU(phuAmDau: thanhPhan.phuAmDau)
+      thanhPhan.nucleus == .none,
+      thanhPhan.onset.canPrecedeStandaloneU
     {
       return .applyMark(state.withStandaloneW(char))
     }
 
     // Xử lý các phím dấu (chỉ khi đã có nguyên âm)
-    if !thanhPhan.nguyenAm.isEmpty {
+    if thanhPhan.nucleus != .none {
       switch char {
       // Phím dấu thanh: s=sắc, f=huyền, r=hỏi, x=ngã, j=nặng
       case "s", "S":
@@ -99,23 +68,29 @@ struct Telex: TypingMethod {
         }
 
       // Phím dấu mũ: aa=â, ee=ê, oo=ô (gõ đúp nguyên âm)
-      case "a", "o", "e", "A", "O", "E":
-        let lowerChar = char.lowercased()
-        if lowerChar == "o" && state.circumflexOLocked {
+      case "a", "A":
+        if thanhPhan.nucleus.containsA {
+          return muResult(state, mu: .muUp, char: char)
+        }
+
+      case "e", "E":
+        if thanhPhan.nucleus.containsE {
+          return muResult(state, mu: .muUp, char: char)
+        }
+
+      case "o", "O":
+        if state.circumflexOLocked {
           break
         }
         // "oe" + "o" and "oa" + "o" spell the triphthongs "oeo" / "oao" (ngoèo, ngoào),
         // not a circumflex.
-        let lowerVowel = String(thanhPhan.nguyenAm).lowercased()
-        let isTriphthongO = (lowerVowel == "oe" || lowerVowel == "oa") && lowerChar == "o"
-        let hoaThuong = [Character(lowerChar), Character(char.uppercased())]
-        if !isTriphthongO && thanhPhan.nguyenAmChua1KyTu(mangKyTu: hoaThuong) {
+        let isTriphthongO = thanhPhan.nucleus == .oe || thanhPhan.nucleus == .oa
+        if !isTriphthongO && thanhPhan.nucleus.containsO {
           // Hủy mũ "ô" trên nguyên âm đơn "o" khi chưa có phụ âm cuối tạo vần "oo"
           // (sooo → soo, soóc, boóng, xoòng) mà không khóa phần còn lại của từ.
-          if lowerChar == "o",
-            state.dauMu == .muUp,
-            lowerVowel == "o",
-            thanhPhan.phuAmCuoi.isEmpty
+          if state.dauMu == .muUp,
+            thanhPhan.nucleus == .o,
+            thanhPhan.coda == .none
           {
             let newState = state.withDoubleO(char)
             return newState.needsRecovery ? .recover(newState) : .applyMark(newState)
@@ -125,13 +100,13 @@ struct Telex: TypingMethod {
 
       // Phím w: dấu móc (ơ, ư) hoặc dấu trăng (ă) tùy nguyên âm
       case "w", "W":
-        if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["u", "U"]) {
+        if thanhPhan.nucleus.containsU {
           // uw → ư (móc), uow → ươ
           return hornResult(state, char: char)
-        } else if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["a", "A"]) {
+        } else if thanhPhan.nucleus.containsA {
           // aw → ă (trăng)
           return muResult(state, mu: .muNgua, char: char)
-        } else if thanhPhan.nguyenAmChua1KyTu(mangKyTu: ["o", "O"]) {
+        } else if thanhPhan.nucleus.containsO {
           // ow → ơ (móc)
           return hornResult(state, char: char)
         }
@@ -148,10 +123,5 @@ struct Telex: TypingMethod {
   /// Xóa ký tự cuối cùng
   public func pop(state: TiengVietState) -> TiengVietState {
     state.pop()
-  }
-
-  private static func canPrecedeStandaloneU(phuAmDau: [Character]) -> Bool {
-    if phuAmDau.isEmpty { return true }
-    return !invalidOnsetsBeforeStandaloneU.contains(String(phuAmDau).lowercased())
   }
 }

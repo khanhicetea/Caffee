@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
   // Cleans up before the application terminates
   func applicationWillTerminate(_ aNotification: Notification) {
+    appState.selectionDetector.stopObserving()
     appState.eventHook.destroy()
   }
 }

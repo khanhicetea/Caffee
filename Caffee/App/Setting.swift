@@ -26,6 +26,7 @@ extension KeyboardShortcuts.Name {
 }
 
 extension TonePlacement: Defaults.Serializable {}
+extension TypingMethods: Defaults.Serializable {}
 
 extension Defaults.Keys {
   static let currentVersion = Key<String>("current-version", default: "0.1")

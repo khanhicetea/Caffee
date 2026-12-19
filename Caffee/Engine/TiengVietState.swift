@@ -11,46 +11,38 @@ import Foundation
 ///
 /// Mọi thay đổi trạng thái đều trả về instance mới, đảm bảo tính nhất quán
 /// và dễ debug (có thể so sánh state trước/sau).
-///
-/// Sử dụng:
-/// ```swift
-/// let state = TiengVietState.empty
-///   .push("t").push("o").push("i")  // "toi"
-///   .withTone(.sac)                  // "tói"
-///   .withMu(.muUp)                   // "tôi" → "tối"
-/// ```
-struct TiengVietState: Sendable {
+public struct TiengVietState: Sendable {
   /// Chuỗi ký tự gốc chưa có dấu (đầu vào từ bàn phím)
-  let chuKhongDau: [Character]
+  public let chuKhongDau: [Character]
   /// Dấu thanh hiện tại (sắc, huyền, hỏi, ngã, nặng)
-  let dauThanh: DauThanh
+  public let dauThanh: DauThanh
   /// Dấu mũ hiện tại (mũ, móc, trăng)
-  let dauMu: DauMu
+  public let dauMu: DauMu
   /// Dấu móc đặt cho cả "u" lẫn "o" của nhóm "uo" kể cả khi chưa có phụ âm cuối: người gõ đã
   /// móc "u" trước khi gõ "o" (tuwo → tươ) hoặc móc lần nữa (uwow). Không có cờ này, "uo" mở chỉ
   /// móc "o" (thuở, huơ).
-  let mocCaHai: Bool
+  public let mocCaHai: Bool
   /// Đã bấm phím móc sau khi nguyên âm đã có "o" (phân biệt `tuwo` + `w` → `tươ` với `tuwow` + `w` → hủy).
-  let hornAfterO: Bool
+  public let hornAfterO: Bool
   /// Có gạch ngang chữ D không (d → đ)
-  let gachD: Bool
+  public let gachD: Bool
   /// Đã hủy mũ "ô" để gõ vần "oo" (soóc, boóng, xoòng): khóa mũ "ô" trong từ này
   /// nhưng vẫn cho phép gõ tiếp phụ âm cuối và dấu thanh.
-  let circumflexOLocked: Bool
+  public let circumflexOLocked: Bool
   /// Phím ngay trước đó vừa xóa dấu thanh bằng phím xóa dấu (`z` Telex / `0` VNI).
-  let justRemovedTone: Bool
+  public let justRemovedTone: Bool
   /// Phím ngay trước đó vừa tạo nguyên âm `ư` từ phím `w` đứng riêng trong Telex.
-  let standaloneW: Bool
+  public let standaloneW: Bool
   /// Cấu hình engine áp dụng cho state này
-  let config: EngineConfig
+  public let config: EngineConfig
   /// Các thành phần âm tiết đã phân tích (parse một lần cho mỗi state)
-  let thanhPhanTieng: ThanhPhanTieng
+  public let thanhPhanTieng: ThanhPhanTieng
 
   /// State rỗng - điểm khởi đầu (cấu hình mặc định)
-  static let empty = TiengVietState.empty(config: EngineConfig())
+  public static let empty = TiengVietState.empty(config: EngineConfig())
 
   /// State rỗng với cấu hình chỉ định
-  static func empty(config: EngineConfig) -> TiengVietState {
+  public static func empty(config: EngineConfig) -> TiengVietState {
     TiengVietState(
       chuKhongDau: [],
       dauThanh: .bang,
@@ -63,6 +55,26 @@ struct TiengVietState: Sendable {
       standaloneW: false,
       config: config,
       thanhPhanTieng: ThanhPhanTieng()
+    )
+  }
+
+  /// Tạo state từ mảng ký tự gốc không dấu trong một lần parse duy nhất ($O(N)$).
+  public static func raw(_ chars: [Character], config: EngineConfig = EngineConfig())
+    -> TiengVietState
+  {
+    guard !chars.isEmpty else { return .empty(config: config) }
+    return TiengVietState(
+      chuKhongDau: chars,
+      dauThanh: .bang,
+      dauMu: .khongMu,
+      mocCaHai: false,
+      hornAfterO: false,
+      gachD: false,
+      circumflexOLocked: false,
+      justRemovedTone: false,
+      standaloneW: false,
+      config: config,
+      thanhPhanTieng: TiengVietParser.parse(chars, config: config)
     )
   }
 
@@ -95,7 +107,7 @@ struct TiengVietState: Sendable {
   // MARK: - Computed Properties
 
   /// Chuỗi đã biến đổi với dấu tiếng Việt
-  var transformed: String {
+  public var transformed: String {
     if isBlank { return "" }
     return TiengVietTransformer.transform(
       thanhPhanTieng: thanhPhanTieng,
@@ -108,11 +120,11 @@ struct TiengVietState: Sendable {
   }
 
   /// Kiểm tra state có rỗng không
-  var isBlank: Bool { chuKhongDau.isEmpty }
+  public var isBlank: Bool { chuKhongDau.isEmpty }
 
   /// Kiểm tra âm tiết có cần recovery không (không hợp lệ tiếng Việt)
   /// Khi true, nên dùng chuỗi gốc thay vì chuỗi đã biến đổi
-  var needsRecovery: Bool {
+  public var needsRecovery: Bool {
     config.spellingCheck
       && TiengVietValidator.needsRecovery(
         thanhPhanTieng, dauMu: dauMu, dauThanh: dauThanh, mocCaHai: mocCaHai)
@@ -124,8 +136,9 @@ struct TiengVietState: Sendable {
 extension TiengVietState {
 
   /// Thêm ký tự vào chuỗi đầu vào
-  func push(_ letter: Character) -> TiengVietState {
-    let newChuKhongDau = chuKhongDau + [letter]
+  public func push(_ letter: Character) -> TiengVietState {
+    var newChuKhongDau = chuKhongDau
+    newChuKhongDau.append(letter)
     return TiengVietState(
       chuKhongDau: newChuKhongDau,
       dauThanh: dauThanh,
@@ -142,35 +155,28 @@ extension TiengVietState {
   }
 
   /// Xóa ký tự cuối cùng
-  func pop() -> TiengVietState {
+  public func pop() -> TiengVietState {
     guard !chuKhongDau.isEmpty else { return self }
 
-    let newChuKhongDau = Array(chuKhongDau.dropLast())
+    var newChuKhongDau = chuKhongDau
+    newChuKhongDau.removeLast()
     let newThanhPhan = TiengVietParser.parse(newChuKhongDau, config: config)
 
     // Reset dấu nếu không còn nguyên âm hoặc nguyên âm còn lại không còn mang dấu mũ cũ
-    let conNguyenAm = !newThanhPhan.nguyenAm.isEmpty
+    let conNguyenAm = newThanhPhan.nucleus != .none
     let poppedOnlyHornedO =
       dauMu == .muMoc && thanhPhanTieng.chuaNguyenAmUO && newThanhPhan.nguyenAm.count == 1
-      && !mocCaHai && thanhPhanTieng.phuAmCuoi.isEmpty && thanhPhanTieng.nguyenAm.count == 2
+      && !mocCaHai && thanhPhanTieng.coda == .none && thanhPhanTieng.nguyenAm.count == 2
     let newDauMu: DauMu
-    if conNguyenAm, !poppedOnlyHornedO, let quyTac = TiengViet.QuyTacDatMu[dauMu],
-      newThanhPhan.nguyenAm.contains(where: { quyTac[$0] != nil })
-    {
+    if conNguyenAm, !poppedOnlyHornedO, newThanhPhan.nucleus.acceptsMu(dauMu) {
       newDauMu = dauMu
     } else {
       newDauMu = .khongMu
     }
-    let newMocCaHai =
-      newDauMu == .muMoc && mocCaHai
-      && newThanhPhan.nguyenAmChua1KyTu(mangKyTu: ["u", "U"])
-    let newHornAfterO =
-      newDauMu == .muMoc && hornAfterO
-      && newThanhPhan.nguyenAmChua1KyTu(mangKyTu: ["o", "O"])
-    let newGachD =
-      gachD && newThanhPhan.phuAmDau.first.map { $0 == "d" || $0 == "D" } == true
-    let newCircumflexOLocked =
-      circumflexOLocked && String(newThanhPhan.nguyenAm).lowercased() == "oo"
+    let newMocCaHai = newDauMu == .muMoc && mocCaHai && newThanhPhan.nucleus.containsU
+    let newHornAfterO = newDauMu == .muMoc && hornAfterO && newThanhPhan.nucleus.containsO
+    let newGachD = gachD && newThanhPhan.onset == .d
+    let newCircumflexOLocked = circumflexOLocked && newThanhPhan.nucleus == .oo
 
     return TiengVietState(
       chuKhongDau: newChuKhongDau,
@@ -188,7 +194,7 @@ extension TiengVietState {
   }
 
   /// Đặt/xóa dấu thanh (toggle: gõ cùng dấu 2 lần sẽ xóa)
-  func withTone(_ tone: DauThanh) -> TiengVietState {
+  public func withTone(_ tone: DauThanh) -> TiengVietState {
     TiengVietState(
       chuKhongDau: chuKhongDau,
       dauThanh: dauThanh == tone ? .bang : tone,
@@ -205,7 +211,7 @@ extension TiengVietState {
   }
 
   /// Xóa dấu thanh bằng phím xóa dấu (`z` Telex / `0` VNI), giữ nguyên các dấu khác.
-  func clearingTone() -> TiengVietState {
+  public func clearingTone() -> TiengVietState {
     TiengVietState(
       chuKhongDau: chuKhongDau,
       dauThanh: .bang,
@@ -222,11 +228,9 @@ extension TiengVietState {
   }
 
   /// Đặt/xóa dấu mũ (toggle: gõ cùng dấu 2 lần sẽ xóa)
-  /// - Parameters:
-  ///   - mu: Dấu mũ cần đặt/hủy
-  ///   - mocCaHai: Với dấu móc, có móc cả "u" lẫn "o" của nhóm "uo" không
-  ///   - hornAfterO: Với dấu móc, phím móc có được bấm sau khi nguyên âm đã có "o" không
-  func withMu(_ mu: DauMu, mocCaHai: Bool = false, hornAfterO: Bool = false) -> TiengVietState {
+  public func withMu(_ mu: DauMu, mocCaHai: Bool = false, hornAfterO: Bool = false)
+    -> TiengVietState
+  {
     let newDauMu: DauMu = dauMu == mu ? .khongMu : mu
     return TiengVietState(
       chuKhongDau: chuKhongDau,
@@ -244,7 +248,7 @@ extension TiengVietState {
   }
 
   /// Giữ dấu móc và móc cả "u" lẫn "o" (phím móc gõ lần nữa trên "uo": uwow, u7o7)
-  func withMocCaHai(hornAfterO: Bool = true) -> TiengVietState {
+  public func withMocCaHai(hornAfterO: Bool = true) -> TiengVietState {
     TiengVietState(
       chuKhongDau: chuKhongDau,
       dauThanh: dauThanh,
@@ -261,7 +265,7 @@ extension TiengVietState {
   }
 
   /// Toggle gạch ngang D (d ↔ đ)
-  func withGachD() -> TiengVietState {
+  public func withGachD() -> TiengVietState {
     TiengVietState(
       chuKhongDau: chuKhongDau,
       dauThanh: dauThanh,
@@ -278,8 +282,9 @@ extension TiengVietState {
   }
 
   /// Hủy mũ "ô" và ghép thêm "o" để tạo vần "oo" (sooo → soo, booongs → boóng, soóc, xoòng).
-  func withDoubleO(_ char: Character) -> TiengVietState {
-    let newChuKhongDau = chuKhongDau + [char]
+  public func withDoubleO(_ char: Character) -> TiengVietState {
+    var newChuKhongDau = chuKhongDau
+    newChuKhongDau.append(char)
     return TiengVietState(
       chuKhongDau: newChuKhongDau,
       dauThanh: dauThanh,
@@ -296,9 +301,10 @@ extension TiengVietState {
   }
 
   /// Chèn nguyên âm `ư`/`Ư` từ phím `w`/`W` đứng riêng trong Telex.
-  func withStandaloneW(_ char: Character) -> TiengVietState {
+  public func withStandaloneW(_ char: Character) -> TiengVietState {
     let vowel: Character = char.isUppercase ? "U" : "u"
-    let newChuKhongDau = chuKhongDau + [vowel]
+    var newChuKhongDau = chuKhongDau
+    newChuKhongDau.append(vowel)
     return TiengVietState(
       chuKhongDau: newChuKhongDau,
       dauThanh: dauThanh,
@@ -315,12 +321,16 @@ extension TiengVietState {
   }
 
   /// Hủy nguyên âm `ư` vừa tạo bởi `w` đứng riêng và thay bằng ký tự `w`/`W` nguyên bản.
-  func cancellingStandaloneW(_ char: Character) -> TiengVietState {
+  public func cancellingStandaloneW(_ char: Character) -> TiengVietState {
     let literal: Character =
       chuKhongDau.last?.isUppercase == true && !char.isUppercase
       ? Character(char.uppercased())
       : char
-    let newChuKhongDau = Array(chuKhongDau.dropLast()) + [literal]
+    var newChuKhongDau = chuKhongDau
+    if !newChuKhongDau.isEmpty {
+      newChuKhongDau.removeLast()
+    }
+    newChuKhongDau.append(literal)
     return TiengVietState(
       chuKhongDau: newChuKhongDau,
       dauThanh: dauThanh,

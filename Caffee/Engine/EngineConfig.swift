@@ -6,7 +6,7 @@
 //
 
 /// Vị trí đặt dấu thanh trên các cặp nguyên âm "oa", "oe", "uy" không có phụ âm cuối.
-enum TonePlacement: String, CaseIterable, Sendable {
+public enum TonePlacement: String, CaseIterable, Sendable {
   /// Dấu ở nguyên âm đầu: hòa, thủy, khỏe
   case firstVowel
   /// Dấu ở nguyên âm sau: hoà, thuỷ, khoẻ
@@ -15,14 +15,28 @@ enum TonePlacement: String, CaseIterable, Sendable {
 
 /// Tùy chọn của engine. Mỗi `TiengVietState` mang theo cấu hình của nó, nên không cần
 /// biến toàn cục có thể bị thay đổi giữa chừng.
-struct EngineConfig: Equatable, Sendable {
+public struct EngineConfig: Equatable, Sendable {
   /// Cho phép phụ âm đầu ngoại lai z, w, j, f (zalo, wifi, jack, fan).
-  var allowForeignConsonants = false
-  var tonePlacement: TonePlacement = .firstVowel
+  public var allowForeignConsonants: Bool
+  public var tonePlacement: TonePlacement
   /// Khi tắt, dấu luôn được áp dụng, kể cả với âm tiết không hợp lệ tiếng Việt.
-  var spellingCheck = true
+  public var spellingCheck: Bool
   /// Trong kiểu gõ Telex, phím `w` khi chưa có nguyên âm sẽ tạo thành `ư` (w → ư, tw → tư).
-  var telexStandaloneW = true
+  public var telexStandaloneW: Bool
   /// Tự động khôi phục âm tiết sai chính tả về phím gốc khi kết thúc từ (Space/Enter/Tab/dấu câu).
-  var restoreInvalidWordOnSpace = true
+  public var restoreInvalidWordOnSpace: Bool
+
+  public init(
+    allowForeignConsonants: Bool = false,
+    tonePlacement: TonePlacement = .firstVowel,
+    spellingCheck: Bool = true,
+    telexStandaloneW: Bool = true,
+    restoreInvalidWordOnSpace: Bool = true
+  ) {
+    self.allowForeignConsonants = allowForeignConsonants
+    self.tonePlacement = tonePlacement
+    self.spellingCheck = spellingCheck
+    self.telexStandaloneW = telexStandaloneW
+    self.restoreInvalidWordOnSpace = restoreInvalidWordOnSpace
+  }
 }

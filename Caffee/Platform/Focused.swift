@@ -7,21 +7,31 @@ import ApplicationServices
 import Foundation
 
 public struct Focused {
+  /// Short AX messaging timeout so a hung or slow target app never stalls the IME.
+  public static let defaultMessagingTimeout: Float = 0.05
+
   public static func element() -> AXUIElement? {
     let systemWideElement = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(systemWideElement, defaultMessagingTimeout)
     return systemWideElement.getAXUIElementAttribute(property: kAXFocusedUIElementAttribute)
   }
 
   public static func elementText() -> String? {
     guard let focusedElement = Focused.element() else { return nil }
+    AXUIElementSetMessagingTimeout(focusedElement, defaultMessagingTimeout)
     return focusedElement.getStringAttribute(property: kAXValueAttribute)
   }
 
-  public static func hasHighlightedText() -> Bool {
-    guard let focusedElement = Focused.element() else { return false }
+  public static func role(of element: AXUIElement) -> String? {
+    AXUIElementSetMessagingTimeout(element, defaultMessagingTimeout)
+    return element.getStringAttribute(property: kAXRoleAttribute)
+  }
+
+  public static func hasHighlightedText(in element: AXUIElement) -> Bool {
+    AXUIElementSetMessagingTimeout(element, defaultMessagingTimeout)
 
     // Method 1: Check selected text content directly
-    if let highlightedText = focusedElement.getStringAttribute(
+    if let highlightedText = element.getStringAttribute(
       property: kAXSelectedTextAttribute),
       !highlightedText.isEmpty
     {
@@ -31,7 +41,7 @@ public struct Focused {
     // Method 2: Check selected text range length (fallback)
     // Some apps (e.g., Chrome's address bar) don't expose kAXSelectedTextAttribute
     // but do expose kAXSelectedTextRangeAttribute with a valid CFRange.
-    if let rangeValue = focusedElement.getAXValueAttribute(
+    if let rangeValue = element.getAXValueAttribute(
       property: kAXSelectedTextRangeAttribute)
     {
       var range = CFRange(location: 0, length: 0)
@@ -46,8 +56,14 @@ public struct Focused {
     return false
   }
 
+  public static func hasHighlightedText() -> Bool {
+    guard let focusedElement = Focused.element() else { return false }
+    return hasHighlightedText(in: focusedElement)
+  }
+
   public static func highlightedText() -> String? {
     guard let focusedElement = Focused.element() else { return nil }
+    AXUIElementSetMessagingTimeout(focusedElement, defaultMessagingTimeout)
     guard
       let highlightedText = focusedElement.getStringAttribute(
         property: kAXSelectedTextAttribute),

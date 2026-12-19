@@ -5,6 +5,7 @@
 
 import CoreGraphics
 import XCTest
+import os
 
 @testable import Caffee
 
@@ -143,5 +144,57 @@ final class SecureInputTests: XCTestCase {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { elapsed.fulfill() }
     wait(for: [elapsed], timeout: 2)
     XCTAssertEqual(samples, 1)
+  }
+
+  func testEventHookBackgroundThreadUpdatesAreThreadSafeAndMonotonic() {
+    let secureFlag = OSAllocatedUnfairLock(initialState: false)
+    let state = AppState()
+    let hook = EventHook(
+      inputProcessor: state.inputProcessor,
+      secureInputChecker: { secureFlag.withLock { $0 } }
+    )
+    hook.appState = state
+    hook.setEnabled(true)
+
+    let bgDone = expectation(description: "Background tap-thread calls finished")
+    DispatchQueue.global(qos: .userInteractive).async {
+      // Simulate unchanged polls (must not bump publishGeneration)
+      let gen0 = hook.currentPublishGeneration
+      for _ in 0..<50 {
+        XCTAssertFalse(hook.refreshSecureInputState())
+      }
+      XCTAssertEqual(hook.currentPublishGeneration, gen0)
+
+      // Flip secure input true -> false from background thread while hammering InputProcessor
+      secureFlag.withLock { $0 = true }
+      XCTAssertTrue(hook.refreshSecureInputState())
+      let gen1 = hook.currentPublishGeneration
+      XCTAssertGreaterThan(gen1, gen0)
+
+      secureFlag.withLock { $0 = false }
+      XCTAssertFalse(hook.refreshSecureInputState())
+      let gen2 = hook.currentPublishGeneration
+      XCTAssertGreaterThan(gen2, gen1)
+
+      // Exercise concurrent push/newWord safely from background thread
+      hook.inputProcessor.push(char: "v")
+      hook.inputProcessor.push(char: "i")
+      hook.inputProcessor.newWord()
+      bgDone.fulfill()
+    }
+
+    // Simultaneously exercise @MainActor configuration calls without racing
+    state.inputProcessor.changeEngineConfig(EngineConfig(allowForeignConsonants: true))
+    state.inputProcessor.changeEngineConfig(EngineConfig(allowForeignConsonants: false))
+
+    wait(for: [bgDone], timeout: 2)
+
+    // Drain main queue: the final published state must be `false` (monotonic generation wins)
+    let drained = expectation(description: "Main queue drained after background flips")
+    DispatchQueue.main.async {
+      XCTAssertFalse(state.secureInputActive)
+      drained.fulfill()
+    }
+    wait(for: [drained], timeout: 2)
   }
 }

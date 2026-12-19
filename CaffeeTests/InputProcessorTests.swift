@@ -3,8 +3,10 @@
 //  CaffeeTests
 //
 
+import ApplicationServices
 import CoreGraphics
 import XCTest
+import os
 
 @testable import Caffee
 
@@ -407,5 +409,120 @@ final class InputProcessorTests: XCTestCase {
       _ = feedChar(" ", to: processor)
     }
     XCTAssertTrue(processor.wordBuffer.previousWords.isEmpty)
+  }
+
+  // MARK: - Phase 3: Raw-Mode Bounded Buffer, SelectionDetector Cache & KeyEventPoster
+
+  func testWordBufferLongRawTokenIsBoundedAndStaysPassThrough() {
+    let sender = MockReplacementSender()
+    let processor = InputProcessor(
+      method: .telex,
+      replacementSender: sender,
+      selectionDetector: MockSelectionDetector(hasSelection: false)
+    )
+
+    // Enter recovery early ("https..."), then stream 200 more characters (like a long token/hash)
+    let token = "https" + String(repeating: "abc123XYZ", count: 25)
+    var passThroughCountAfterRecovery = 0
+    for (idx, ch) in token.enumerated() {
+      let result = feedChar(ch, to: processor)
+      if idx >= 5 {
+        XCTAssertEqual(result, .passThrough, "Raw overflow char #\(idx) must pass through")
+        passThroughCountAfterRecovery += 1
+      }
+      XCTAssertLessThanOrEqual(
+        processor.wordBuffer.transformed.count, WordBuffer.maxRawBufferLength)
+      XCTAssertLessThanOrEqual(processor.wordBuffer.keys.count, WordBuffer.maxRawBufferLength)
+    }
+    XCTAssertGreaterThan(passThroughCountAfterRecovery, 150)
+    XCTAssertTrue(processor.wordBuffer.stopProcessing)
+    XCTAssertTrue(processor.wordBuffer.rawOverflow)
+    XCTAssertEqual(processor.wordBuffer.transformed.count, WordBuffer.maxRawBufferLength)
+    XCTAssertTrue(sender.replacementCalls.isEmpty)
+
+    // Backspace in overflowed raw mode lets OS delete 1 char cleanly and stays in raw mode
+    let beforeLen = processor.wordBuffer.transformed.count
+    XCTAssertEqual(feedChar("<", to: processor), .passThrough)
+    XCTAssertEqual(processor.wordBuffer.transformed.count, beforeLen - 1)
+    XCTAssertTrue(processor.wordBuffer.stopProcessing)
+    XCTAssertTrue(processor.wordBuffer.rawOverflow)
+
+    // Next word resets rawOverflow cleanly
+    XCTAssertEqual(feedChar(" ", to: processor), .passThrough)
+    XCTAssertFalse(processor.wordBuffer.rawOverflow)
+    XCTAssertFalse(processor.wordBuffer.stopProcessing)
+  }
+
+  func testAccessibilitySelectionDetectorCacheAndNonTextRoleSkip() {
+    let nowLock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
+    let ipcCalls = OSAllocatedUnfairLock(initialState: 0)
+    let fallbackValue = OSAllocatedUnfairLock(initialState: true)
+
+    let detector = AccessibilitySelectionDetector(
+      highlightedTextThrottle: 0.05,
+      clock: { nowLock.withLock { $0 } },
+      fallbackChecker: { _ in
+        ipcCalls.withLock { $0 += 1 }
+        return fallbackValue.withLock { $0 }
+      }
+    )
+
+    // 1. Fallback mode (observer inactive): caches within throttle window, re-queries after expiry
+    XCTAssertTrue(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 1)
+    XCTAssertTrue(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 1)
+
+    nowLock.withLock { $0.addTimeInterval(0.06) }
+    fallbackValue.withLock { $0 = false }
+    XCTAssertFalse(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 2)
+
+    // invalidateCache() forces immediate fallback refresh
+    fallbackValue.withLock { $0 = true }
+    detector.invalidateCache()
+    XCTAssertTrue(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 3)
+
+    // 2. Observer active + populated: 0 IPC even after throttle expiry
+    detector.updateObservedStateForTesting(
+      observerActive: true, observerPopulated: true, focusedRole: kAXTextFieldRole,
+      highlighted: true)
+    nowLock.withLock { $0.addTimeInterval(10.0) }
+    XCTAssertTrue(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 3)
+
+    // invalidateCache() clears stale highlighted=true without triggering IPC
+    detector.invalidateCache()
+    XCTAssertFalse(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 3)
+
+    detector.updateObservedStateForTesting(
+      observerActive: true, observerPopulated: true, focusedRole: kAXTextFieldRole,
+      highlighted: false)
+    XCTAssertFalse(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 3)
+
+    // 3. Non-text focused role skips IPC and always returns false even when observer inactive
+    detector.updateObservedStateForTesting(
+      observerActive: false, observerPopulated: false, focusedRole: kAXButtonRole,
+      highlighted: true)
+    nowLock.withLock { $0.addTimeInterval(10.0) }
+    XCTAssertFalse(detector.hasHighlightedText())
+    XCTAssertEqual(ipcCalls.withLock { $0 }, 3)
+  }
+
+  func testKeyEventPosterReusesSharedEventSourceAndChunksSurrogatePairs() {
+    let poster = KeyEventPoster()
+    let first = poster.sharedEventSource()
+    let second = poster.sharedEventSource()
+    XCTAssertNotNil(first)
+    XCTAssertTrue(first === second, "KeyEventPoster should reuse one CGEventSource instance")
+
+    // Surrogate pair (emoji = 2 UTF-16 units) must never be split across chunks
+    let emojiText = String(repeating: "😀", count: 11)  // 22 UTF-16 units
+    let chunks = KeyEventPoster.unicodeChunks(of: emojiText, limit: 20)
+    XCTAssertEqual(chunks.map(\.count), [20, 2])
+    XCTAssertEqual(String(utf16CodeUnits: chunks.flatMap { $0 }, count: 22), emojiText)
   }
 }

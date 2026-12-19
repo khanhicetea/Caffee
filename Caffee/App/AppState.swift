@@ -76,6 +76,7 @@ final class AppState: ModeControlling {
   public var activeAppDisplayName = ""
 
   let permission = PermissionMonitor()
+  let selectionDetector: AccessibilitySelectionDetector
   let inputProcessor: InputProcessor
   let eventHook: EventHook
   let smart = SmartTypingService()
@@ -104,14 +105,20 @@ final class AppState: ModeControlling {
 
     // One poster is shared so real keys can queue behind pending replacements.
     let poster = KeyEventPoster()
+    let detector = AccessibilitySelectionDetector()
     let processor = InputProcessor(
       method: method,
       replacementSender: poster,
+      selectionDetector: detector,
       config: EngineConfig(
         allowForeignConsonants: zwjf, tonePlacement: placement, spellingCheck: spelling))
+    detector.onFocusedElementChanged = { [weak processor] in
+      processor?.newWord()
+    }
     processor.smartHook = smart.controller
     smart.syncEngineConfig(processor.wordBuffer.config)
     smart.syncTypingMethod(method)
+    selectionDetector = detector
     inputProcessor = processor
     eventHook = EventHook(inputProcessor: processor, poster: poster)
   }
@@ -184,6 +191,7 @@ final class AppState: ModeControlling {
       let appName = activeApp.bundleIdentifier,
       appName != bundleId
     else {
+      selectionDetector.stopObserving()
       inputProcessor.newWord()
       return
     }
@@ -191,6 +199,7 @@ final class AppState: ModeControlling {
     activeAppName = appName
     activeAppDisplayName = activeApp.localizedName ?? appName
     applyPerAppSettings()
+    selectionDetector.observeApplication(pid: activeApp.processIdentifier)
   }
 
   /// Re-applies the stored settings of the frontmost app (after a switch or a settings edit).
