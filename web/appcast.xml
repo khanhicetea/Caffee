@@ -6,6 +6,28 @@
   <channel>
     <title>Caffee Updates</title>
     <item>
+      <title>Version 1.35.0</title>
+      <sparkle:version>13500</sparkle:version>
+      <sparkle:shortVersionString>1.35.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <pubDate>Tue, 22 Dec 2026 08:35:18 +0700</pubDate>
+      <enclosure
+        url="https://github.com/khanhicetea/Caffee/releases/download/v1.35.0/Caffee-v1.35.0.dmg"
+        sparkle:edSignature="av2V4/gEsZ2VU5FqGgOhhigTGaoy4L3UmevGp3IZ7r1yRz/tH3CoXFre1Tw0y0uEi3l+ssqWvzC5ygWlAPxxDw=="
+        length="8127634"
+        type="application/octet-stream"
+      />
+      <description><![CDATA[
+    <h2>Có gì mới</h2>
+    <ul>
+      <li>Bổ sung Gõ thông minh (Smart Typing): tự học lỗi gõ sai khi bạn sửa lại từ, hỗ trợ nhập/xuất quy tắc và đi kèm bộ từ thay thế mẫu cho cả Telex và VNI</li>
+      <li>Thêm bộ giải mã ngữ cảnh 2 từ thông minh và tự động giữ/khôi phục 3.000 từ tiếng Anh phổ biến khi gõ Telex</li>
+      <li>Hỗ trợ phím xoá dấu (z trong Telex, 0 trong VNI), gõ w đứng một mình thành ư và kiểm tra chính tả âm tiết cuối chặt chẽ hơn</li>
+      <li>Hỗ trợ Backspace quay lại nhiều từ trước đó và tối ưu hiệu năng xử lý phím mượt hơn, giảm độ trễ khi gõ nhanh</li>
+    </ul>
+      ]]></description>
+    </item>
+    <item>
       <title>Version 1.32.0</title>
       <sparkle:version>13200</sparkle:version>
       <sparkle:shortVersionString>1.32.0</sparkle:shortVersionString>
