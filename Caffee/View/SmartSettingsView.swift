@@ -298,19 +298,67 @@ struct SmartSettingsView: View {
 
       Group {
         if smart.wrappedValue.mode == .smartGlide {
-          HStack(spacing: 8) {
-            Toggle(
-              "Tự sửa trượt nhịp dấu Telex sau Space",
-              isOn: smart.autoFixTelexToneOrder
-            )
-            .toggleStyle(.switch)
-            .controlSize(.small)
+          VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+              Label("Đồ thị ngữ cảnh 2 từ", systemImage: "point.3.connected.trianglepath.dotted")
+                .font(.caption.weight(.medium))
 
-            Spacer()
+              Picker("Đồ thị ngữ cảnh 2 từ", selection: smart.contextGraphMode) {
+                ForEach(ContextGraphMode.allCases, id: \.self) { option in
+                  Text(option.title).tag(option)
+                }
+              }
+              .labelsHidden()
+              .controlSize(.small)
+              .frame(maxWidth: 210)
 
-            HStack(spacing: 4) {
-              TelexExamplePill(text: "lfa → là")
-              TelexExamplePill(text: "thfi → thì")
+              Spacer()
+
+              if smart.wrappedValue.contextGraphMode != .off {
+                HStack(spacing: 4) {
+                  TelexExamplePill(text: "khôgn → không")
+                  if smart.wrappedValue.contextGraphMode == .balanced {
+                    TelexExamplePill(text: "đi hộc → học")
+                  } else {
+                    TelexExamplePill(text: "lfa → là")
+                  }
+                }
+              }
+            }
+
+            if smart.wrappedValue.contextGraphMode == .off {
+              HStack(spacing: 8) {
+                Toggle(
+                  "Tự sửa trượt nhịp dấu Telex sau Space",
+                  isOn: smart.autoFixTelexToneOrder
+                )
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                  TelexExamplePill(text: "lfa → là")
+                  TelexExamplePill(text: "thfi → thì")
+                }
+              }
+            } else {
+              HStack(spacing: 6) {
+                Image(
+                  systemName: smart.wrappedValue.isContextGraphLoaded
+                    ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.caption2)
+                .foregroundStyle(smart.wrappedValue.isContextGraphLoaded ? .green : .orange)
+                Text(
+                  smart.wrappedValue.isContextGraphLoaded
+                    ? "Tự sửa không cần luật ở ngưỡng ≥ 95% · Ưu tiên luật cá nhân · ⌫ trong 3s để hoàn tác & chặn lặp"
+                    : "Không tìm thấy mô hình ngôn ngữ .cflm đi kèm"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+              }
             }
           }
         } else {
@@ -324,6 +372,52 @@ struct SmartSettingsView: View {
         }
       }
       .animation(.snappy(duration: 0.2), value: smart.wrappedValue.mode)
+      .animation(.snappy(duration: 0.2), value: smart.wrappedValue.contextGraphMode)
+
+      Divider()
+
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 8) {
+          Toggle(
+            "Tự sửa 3.000 từ tiếng Anh thông dụng khi gõ Telex",
+            isOn: smart.autoFixEnglishTelex
+          )
+          .toggleStyle(.switch)
+          .controlSize(.small)
+
+          Spacer()
+
+          HStack(spacing: 4) {
+            TelexExamplePill(text: "ofice → office")
+            TelexExamplePill(text: "fỏ → for")
+          }
+        }
+
+        if appState.typingMethod != .telex {
+          Label(
+            "Chỉ áp dụng khi đang dùng kiểu gõ Telex (hiện tại: \(appState.typingMethod.rawValue)).",
+            systemImage: "info.circle"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        } else if !smart.wrappedValue.isEnglishTelexLoaded {
+          Label(
+            "Không tìm thấy từ điển english-top-3000.txt đi kèm.",
+            systemImage: "exclamationmark.triangle.fill"
+          )
+          .font(.caption)
+          .foregroundStyle(.orange)
+          .lineLimit(1)
+        } else {
+          Text(
+            "Chỉ sửa từ biến dấu không có nghĩa tiếng Việt · Giữ nguyên từ tiếng Việt (cả, sẽ, bên, tên…) · ⌫ trong 3s để hoàn tác"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        }
+      }
     }
     .padding(16)
     .background(.quaternary.opacity(0.28))
@@ -569,7 +663,8 @@ struct SmartSettingsView: View {
             )
             SmartStatTile(
               title: "Đã tự cứu",
-              value: "\(smart.wrappedValue.stats.totalAutoApplied)",
+              value:
+                "\(smart.wrappedValue.stats.totalAutoApplied + smart.wrappedValue.stats.graphAutoAppliedCount)",
               icon: "wand.and.stars"
             )
           }
@@ -662,6 +757,38 @@ struct SmartSettingsView: View {
               }
             }
             .controlSize(.small)
+          }
+        }
+
+        LabeledContent("Mô hình ngữ cảnh 2 từ (offline)") {
+          Text(smart.wrappedValue.graphModelSummary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+
+        LabeledContent("Từ điển tiếng Anh Telex (offline)") {
+          Text(
+            smart.wrappedValue.isEnglishTelexLoaded
+              ? "\(smart.wrappedValue.englishTelexWordCount.formatted()) từ"
+              : "chưa nạp"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+        }
+
+        LabeledContent("Cặp từ đã chặn sau khi hoàn tác (⌫)") {
+          HStack(spacing: 10) {
+            Text("\(smart.wrappedValue.stats.graphSuppressedCount)")
+              .foregroundStyle(.secondary)
+              .monospacedDigit()
+            if smart.wrappedValue.stats.graphSuppressedCount > 0 {
+              Button("Đặt lại") {
+                Task { await smart.wrappedValue.clearGraphSuppressions() }
+              }
+              .controlSize(.small)
+            }
           }
         }
       } header: {

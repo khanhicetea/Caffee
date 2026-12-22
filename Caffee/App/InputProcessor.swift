@@ -33,6 +33,7 @@ struct WordBuffer: Sendable {
     let wordState: TiengVietState
     let keys: [Character]
     let keyEntries: [KeyEntry]
+    let keyTimestamps: [TimeInterval]
     let transformed: String
     let stopProcessing: Bool
     let wasToggleCancelled: Bool
@@ -51,6 +52,7 @@ struct WordBuffer: Sendable {
 
   var keys: [Character] = []
   private var keyEntries: [KeyEntry] = []
+  private var keyTimestamps: [TimeInterval] = []
   var stopProcessing = false
   var wasToggleCancelled = false
   var rawOverflow = false
@@ -95,11 +97,24 @@ struct WordBuffer: Sendable {
   /// Populated during `push` when a double-tap or invalid-combo cancels marks back to raw.
   var lastToggleToRaw: (beforeRaw: String, beforeOutput: String, afterOutput: String)?
 
+  /// Inter-key intervals (ms) matching `keys`, computed strictly in RAM for rollover detection.
+  var interKeyDeltasMs: [UInt16] {
+    guard keyTimestamps.count == keys.count, !keyTimestamps.isEmpty else { return [] }
+    var deltas: [UInt16] = [0]
+    deltas.reserveCapacity(keyTimestamps.count)
+    for i in 1..<keyTimestamps.count {
+      let dt = max(0, (keyTimestamps[i] - keyTimestamps[i - 1]) * 1000.0)
+      deltas.append(UInt16(min(dt, Double(UInt16.max))))
+    }
+    return deltas
+  }
+
   func makeSnapshot() -> Snapshot {
     Snapshot(
       wordState: wordState,
       keys: keys,
       keyEntries: keyEntries,
+      keyTimestamps: keyTimestamps,
       transformed: transformed,
       stopProcessing: stopProcessing,
       wasToggleCancelled: wasToggleCancelled,
@@ -134,6 +149,7 @@ struct WordBuffer: Sendable {
       wordState: rawState,
       keys: rawChars,
       keyEntries: rawEntries,
+      keyTimestamps: [],
       transformed: rawText,
       stopProcessing: true,
       wasToggleCancelled: false,
@@ -154,6 +170,7 @@ struct WordBuffer: Sendable {
     wordState = .empty(config: config)
     keys = []
     keyEntries = []
+    keyTimestamps = []
     lastValidSnapshot = nil
     lastToggleToRaw = nil
     stopProcessing = false
@@ -173,6 +190,7 @@ struct WordBuffer: Sendable {
       wordState = valid.wordState
       keys = valid.keys
       keyEntries = valid.keyEntries
+      keyTimestamps = valid.keyTimestamps
       transformed = valid.transformed
       stopProcessing = valid.stopProcessing
       wasToggleCancelled = valid.wasToggleCancelled
@@ -189,12 +207,14 @@ struct WordBuffer: Sendable {
     if stopProcessing, !transformed.isEmpty {
       _ = keys.popLast()
       _ = keyEntries.popLast()
+      _ = keyTimestamps.popLast()
       transformed.removeLast()
       lastValidSnapshot = nil
       if transformed.isEmpty {
         wordState = .empty(config: config)
         keys = []
         keyEntries = []
+        keyTimestamps = []
         stopProcessing = false
         wasToggleCancelled = false
         rawOverflow = false
@@ -205,6 +225,7 @@ struct WordBuffer: Sendable {
           wordState = rebuilt
           keys = rebuiltChars
           keyEntries = rebuiltChars.enumerated().map { KeyEntry(char: $1, role: .base(index: $0)) }
+          keyTimestamps = []
           stopProcessing = false
         }
       }
@@ -221,6 +242,7 @@ struct WordBuffer: Sendable {
         wordState = prev.wordState
         keys = prev.keys
         keyEntries = prev.keyEntries
+        keyTimestamps = prev.keyTimestamps
         transformed = prev.transformed
         lastTransformed = transformed
         stopProcessing = prev.stopProcessing
@@ -248,6 +270,9 @@ struct WordBuffer: Sendable {
         }
       }
       keys = keyEntries.map(\.char)
+      if keyTimestamps.count > keys.count {
+        keyTimestamps = Array(keyTimestamps.prefix(keys.count))
+      }
     }
     stopProcessing = wordState.needsRecovery
 
@@ -273,6 +298,7 @@ struct WordBuffer: Sendable {
   mutating func push(char: Character, engine: TypingMethod) {
     lastToggleToRaw = nil
     lastTransformed = transformed
+    let nowUptime = ProcessInfo.processInfo.systemUptime
 
     // Raw mode fast path: never re-parse `wordState` on every keystroke ($O(1)$ instead of $O(N^2)$),
     // and bound buffer growth to `maxRawBufferLength` while keeping `Replacement.diff` pass-through.
@@ -283,10 +309,12 @@ struct WordBuffer: Sendable {
         transformed.removeFirst()
         if !keys.isEmpty { keys.removeFirst() }
         if !keyEntries.isEmpty { keyEntries.removeFirst() }
+        if !keyTimestamps.isEmpty { keyTimestamps.removeFirst() }
         lastTransformed = transformed
       }
       keys.append(char)
       keyEntries.append(KeyEntry(char: char, role: .base(index: keys.count - 1)))
+      keyTimestamps.append(nowUptime)
       transformed.append(char)
       return
     }
@@ -294,6 +322,7 @@ struct WordBuffer: Sendable {
     // Save current state before mutation
     let snapshot = makeSnapshot()
     keys.append(char)
+    keyTimestamps.append(nowUptime)
 
     let result = engine.push(char: char, state: wordState)
 
@@ -360,6 +389,7 @@ struct WordBuffer: Sendable {
 final class InputProcessor: @unchecked Sendable {
   struct AutoFixRecord: Sendable {
     let ruleId: UUID?
+    let source: SmartAutoFixSource
     let originalWord: String
     let originalSnapshot: WordBuffer.Snapshot
     let replacedWord: String
@@ -659,6 +689,15 @@ final class InputProcessor: @unchecked Sendable {
       if taskKey == .space, let delivery = trySmartGlide(boundaryChar: boundary, state: &state) {
         return (.handled, delivery, state.selectionDetector)
       }
+      if taskKey != .space,
+        let delivery = tryEnglishTelexAutoFix(
+          boundaryChar: boundary,
+          appendBoundaryInReplacement: false,
+          state: &state
+        )
+      {
+        return (.passThrough, delivery, state.selectionDetector)
+      }
       if let delivery = tryRestoreInvalidFinalWord(
         boundaryChar: boundary,
         appendBoundaryInReplacement: taskKey == .space,
@@ -687,9 +726,11 @@ final class InputProcessor: @unchecked Sendable {
         let delivery = makeDelivery(revert, state: state, checkAutocomplete: true)
         state.wordBuffer.previousWord = fix.originalSnapshot
         state.lastAutoFix = nil
-        if let ruleId = fix.ruleId {
-          state.smartHook?.noteAutoUndone(ruleId: ruleId)
-        }
+        state.smartHook?.noteAutoUndone(
+          source: fix.source,
+          originalWord: fix.originalWord,
+          appBundleId: state.activeApp
+        )
         return (.handled, delivery, nil)
       }
 
@@ -728,6 +769,15 @@ final class InputProcessor: @unchecked Sendable {
     if InputProcessor.newWordKeys.contains(newChar) {
       if InputProcessor.smartGlidePunctuation.contains(newChar),
         let delivery = trySmartGlide(boundaryChar: newChar, state: &state)
+      {
+        return (.handled, delivery, state.selectionDetector)
+      }
+      if !InputProcessor.smartGlidePunctuation.contains(newChar),
+        let delivery = tryEnglishTelexAutoFix(
+          boundaryChar: newChar,
+          appendBoundaryInReplacement: true,
+          state: &state
+        )
       {
         return (.handled, delivery, state.selectionDetector)
       }
@@ -781,17 +831,20 @@ final class InputProcessor: @unchecked Sendable {
     state: inout State
   ) -> PendingDelivery? {
     guard let hook = state.smartHook,
-      hook.isSmartGlideEnabled,
+      hook.isSmartGlideEnabled || hook.isEnglishTelexAutoFixEnabled,
       !state.wordBuffer.transformed.isEmpty
     else { return nil }
 
     let prevWord = hook.contextPreviousWord(for: state.activeApp)
+    let graphContext = hook.contextForGraph(for: state.activeApp)
     guard
-      let match = hook.matchRule(
+      let match = hook.matchAutoFix(
         wordOutput: state.wordBuffer.transformed,
         rawKeys: String(state.wordBuffer.keys),
+        interKeyDeltasMs: state.wordBuffer.interKeyDeltasMs,
         appBundleId: state.activeApp,
-        previousWord: prevWord
+        previousWord: prevWord,
+        graphContext: graphContext
       )
     else { return nil }
 
@@ -805,22 +858,80 @@ final class InputProcessor: @unchecked Sendable {
 
     state.lastAutoFix = AutoFixRecord(
       ruleId: match.ruleId,
+      source: match.source,
       originalWord: originalWord,
       originalSnapshot: originalSnapshot,
       replacedWord: match.replacementText,
       boundaryChar: boundaryChar,
       timestamp: state.clock()
     )
+    let rawKeys = String(state.wordBuffer.keys)
     hook.noteWordCommitted(
-      raw: String(state.wordBuffer.keys),
+      raw: rawKeys,
       output: match.replacementText,
       boundary: boundaryChar,
       appBundleId: state.activeApp
     )
-    if let ruleId = match.ruleId {
-      hook.noteAutoApplied(ruleId: ruleId)
+    hook.noteAutoApplied(source: match.source)
+    if case .englishTelexDict = match.source {
+      state.wordBuffer.commitRestoredRawWord(match.replacementText)
+    } else {
+      state.wordBuffer.newWord(storePrevious: true)
     }
-    state.wordBuffer.newWord(storePrevious: true)
+    return delivery
+  }
+
+  /// Restores a common English word mangled by Telex at non-Space word boundaries
+  /// (Enter, Tab, parentheses, quotes, slashes, hyphens, etc.).
+  private static func tryEnglishTelexAutoFix(
+    boundaryChar: Character,
+    appendBoundaryInReplacement: Bool,
+    state: inout State
+  ) -> PendingDelivery? {
+    guard let hook = state.smartHook,
+      hook.isEnglishTelexAutoFixEnabled,
+      !state.wordBuffer.transformed.isEmpty
+    else { return nil }
+
+    let originalWord = state.wordBuffer.transformed
+    let rawKeys = String(state.wordBuffer.keys)
+    guard
+      let match = hook.matchEnglishTelexAutoFix(
+        wordOutput: originalWord,
+        rawKeys: rawKeys,
+        appBundleId: state.activeApp
+      )
+    else { return nil }
+
+    let originalSnapshot = state.wordBuffer.makeSnapshot()
+    let target =
+      appendBoundaryInReplacement
+      ? match.replacementText + String(boundaryChar) : match.replacementText
+    let replacement = Replacement.diff(from: originalWord, to: target)
+    let delivery = makeDelivery(replacement, state: state, checkAutocomplete: true)
+
+    if appendBoundaryInReplacement {
+      state.lastAutoFix = AutoFixRecord(
+        ruleId: nil,
+        source: match.source,
+        originalWord: originalWord,
+        originalSnapshot: originalSnapshot,
+        replacedWord: match.replacementText,
+        boundaryChar: boundaryChar,
+        timestamp: state.clock()
+      )
+    } else {
+      state.lastAutoFix = nil
+    }
+
+    state.wordBuffer.commitRestoredRawWord(match.replacementText)
+    hook.noteWordCommitted(
+      raw: rawKeys,
+      output: match.replacementText,
+      boundary: boundaryChar,
+      appBundleId: state.activeApp
+    )
+    hook.noteAutoApplied(source: match.source)
     return delivery
   }
 
@@ -854,6 +965,7 @@ final class InputProcessor: @unchecked Sendable {
     if appendBoundaryInReplacement {
       state.lastAutoFix = AutoFixRecord(
         ruleId: nil,
+        source: .telexHeuristic,
         originalWord: originalWord,
         originalSnapshot: originalSnapshot,
         replacedWord: rawKeys,

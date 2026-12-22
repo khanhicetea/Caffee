@@ -3,6 +3,7 @@
 //  Caffee
 //
 
+import Carbon
 import Defaults
 import Foundation
 import Observation
@@ -10,13 +11,28 @@ import Observation
 /// Nonisolated hook invoked from `InputProcessor` during typing.
 protocol SmartTypingHook: AnyObject {
   var isSmartGlideEnabled: Bool { get }
+  var isEnglishTelexAutoFixEnabled: Bool { get }
 
   func contextPreviousWord(for appBundleId: String) -> String?
+  func contextForGraph(for appBundleId: String) -> GraphContext
   func matchRule(
     wordOutput: String,
     rawKeys: String,
     appBundleId: String,
     previousWord: String?
+  ) -> SmartRuleMatch?
+  func matchAutoFix(
+    wordOutput: String,
+    rawKeys: String,
+    interKeyDeltasMs: [UInt16],
+    appBundleId: String,
+    previousWord: String?,
+    graphContext: GraphContext
+  ) -> SmartRuleMatch?
+  func matchEnglishTelexAutoFix(
+    wordOutput: String,
+    rawKeys: String,
+    appBundleId: String
   ) -> SmartRuleMatch?
 
   func noteToggleToRaw(beforeRaw: String, beforeOutput: String, afterOutput: String)
@@ -32,7 +48,9 @@ protocol SmartTypingHook: AnyObject {
   func noteHardReset()
   func noteAppChanged()
   func noteAutoApplied(ruleId: UUID)
+  func noteAutoApplied(source: SmartAutoFixSource)
   func noteAutoUndone(ruleId: UUID)
+  func noteAutoUndone(source: SmartAutoFixSource, originalWord: String, appBundleId: String)
 }
 
 /// Nonisolated runtime bridge connecting `InputProcessor` (RAM hot path) to `SmartLearningStore`.
@@ -41,22 +59,72 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
   private let detector: CorrectionDetector
   private let ruleEngine = SmartRuleEngine()
   private let store: SmartLearningStore
+  private var graphDecoder: ContextGraphDecoder?
+  private var englishTelexEngine: EnglishTelexAutoFixEngine?
 
   private var mode: SmartLearningMode = .off
+  private var contextGraphMode: ContextGraphMode = .balanced
   private var excludedApps: Set<String> = []
   private var engineConfig = EngineConfig()
   private var autoFixTelexToneOrder = true
+  private var autoFixEnglishTelex = false
   private var typingMethod: TypingMethods = .telex
+  private var isQwertyLayout = true
+  private var personalFeedback = PersonalGraphFeedback.empty
+  private var sessionUndoCountsByPair: [String: Int] = [:]
+  private var sessionUndoCountsByTrigger: [String: Int] = [:]
+  private var recentGraphTraces: [String] = []
+  private static let maxTraceEntries = 20
 
   var onStoreMutated: (@Sendable () -> Void)?
 
-  init(store: SmartLearningStore, clock: @escaping () -> Date = Date.init) {
+  init(
+    store: SmartLearningStore,
+    clock: @escaping () -> Date = Date.init,
+    languageModel: CompactTrigramLM? = CompactTrigramLM.loadBundled(),
+    graphParameters: ContextGraphParameters = .default,
+    englishTelexEngine: EnglishTelexAutoFixEngine? = nil
+  ) {
     self.store = store
     self.detector = CorrectionDetector(clock: clock)
+    if let lm = languageModel {
+      self.graphDecoder = ContextGraphDecoder(lm: lm, parameters: graphParameters)
+    }
+    self.englishTelexEngine =
+      englishTelexEngine ?? EnglishTelexAutoFixEngine.loadBundled(languageModel: languageModel)
   }
 
   var isSmartGlideEnabled: Bool {
     lock.withLock { mode == .smartGlide }
+  }
+
+  var isEnglishTelexAutoFixEnabled: Bool {
+    lock.withLock {
+      autoFixEnglishTelex && typingMethod == .telex && englishTelexEngine != nil
+    }
+  }
+
+  var isEnglishTelexLoaded: Bool {
+    lock.withLock { englishTelexEngine != nil }
+  }
+
+  var englishTelexWordCount: Int {
+    lock.withLock { englishTelexEngine?.wordCount ?? 0 }
+  }
+
+  var isContextGraphLoaded: Bool {
+    lock.withLock { graphDecoder != nil }
+  }
+
+  var graphModelSummary: String {
+    lock.withLock {
+      guard let lm = graphDecoder?.lm else { return "chưa nạp" }
+      return "\(lm.vocabCount) từ · \(lm.bigramCount) 2-gram · \(lm.trigramCount) 3-gram"
+    }
+  }
+
+  func snapshotRecentGraphTraces() -> [String] {
+    lock.withLock { recentGraphTraces }
   }
 
   func updateSettings(
@@ -64,7 +132,10 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
     excludedApps: Set<String>,
     engineConfig: EngineConfig,
     autoFixTelexToneOrder: Bool = true,
-    typingMethod: TypingMethods = .telex
+    typingMethod: TypingMethods = .telex,
+    contextGraphMode: ContextGraphMode? = nil,
+    isQwertyLayout: Bool? = nil,
+    autoFixEnglishTelex: Bool? = nil
   ) {
     lock.withLock {
       self.mode = mode
@@ -72,6 +143,15 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
       self.engineConfig = engineConfig
       self.autoFixTelexToneOrder = autoFixTelexToneOrder
       self.typingMethod = typingMethod
+      if let contextGraphMode {
+        self.contextGraphMode = contextGraphMode
+      }
+      if let isQwertyLayout {
+        self.isQwertyLayout = isQwertyLayout
+      }
+      if let autoFixEnglishTelex {
+        self.autoFixEnglishTelex = autoFixEnglishTelex
+      }
       if mode == .off {
         detector.noteHardReset()
       }
@@ -84,10 +164,26 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
     }
   }
 
+  func replacePersonalFeedback(_ feedback: PersonalGraphFeedback) {
+    lock.withLock {
+      self.personalFeedback = feedback
+    }
+  }
+
   func contextPreviousWord(for appBundleId: String) -> String? {
     lock.withLock {
       guard mode != .off else { return nil }
       return detector.currentContextPreviousWord(for: appBundleId)
+    }
+  }
+
+  func contextForGraph(for appBundleId: String) -> GraphContext {
+    lock.withLock {
+      guard mode != .off else {
+        return GraphContext(
+          prev2: nil, prev1: nil, atSentenceStart: false, appBundleId: appBundleId)
+      }
+      return detector.currentGraphContext(for: appBundleId)
     }
   }
 
@@ -97,21 +193,148 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
     appBundleId: String,
     previousWord: String?
   ) -> SmartRuleMatch? {
+    let ctx = contextForGraph(for: appBundleId)
+    return matchAutoFix(
+      wordOutput: wordOutput,
+      rawKeys: rawKeys,
+      interKeyDeltasMs: [],
+      appBundleId: appBundleId,
+      previousWord: previousWord,
+      graphContext: ctx
+    )
+  }
+
+  func matchEnglishTelexAutoFix(
+    wordOutput: String,
+    rawKeys: String,
+    appBundleId: String
+  ) -> SmartRuleMatch? {
     lock.withLock {
-      guard mode == .smartGlide else { return nil }
-      guard !PrivacyGate.isExcludedApp(appBundleId, userExcluded: excludedApps) else { return nil }
-      if let ruleMatch = ruleEngine.match(
+      matchEnglishTelexLocked(
         wordOutput: wordOutput,
         rawKeys: rawKeys,
-        appBundleId: appBundleId,
-        previousWord: previousWord
-      ) {
+        appBundleId: appBundleId
+      )
+    }
+  }
+
+  private func matchEnglishTelexLocked(
+    wordOutput: String,
+    rawKeys: String,
+    appBundleId: String
+  ) -> SmartRuleMatch? {
+    guard autoFixEnglishTelex, typingMethod == .telex, let engine = englishTelexEngine else {
+      return nil
+    }
+    guard !PrivacyGate.isExcludedApp(appBundleId, userExcluded: excludedApps) else { return nil }
+    guard
+      let restored = engine.match(
+        wordOutput: wordOutput,
+        rawKeys: rawKeys,
+        typingMethod: typingMethod,
+        engineConfig: engineConfig
+      )
+    else { return nil }
+
+    let pairKey = PersonalGraphFeedback.pairKey(trigger: wordOutput, replacement: restored)
+    if personalFeedback.suppressedPairs.contains(pairKey) {
+      return nil
+    }
+    appendTraceLocked("EN3K \(wordOutput) -> \(restored)")
+    return SmartRuleMatch(
+      ruleId: nil,
+      replacementText: restored,
+      source: .englishTelexDict(trigger: wordOutput, replacement: restored)
+    )
+  }
+
+  func matchAutoFix(
+    wordOutput: String,
+    rawKeys: String,
+    interKeyDeltasMs: [UInt16],
+    appBundleId: String,
+    previousWord: String?,
+    graphContext: GraphContext
+  ) -> SmartRuleMatch? {
+    lock.withLock {
+      guard !PrivacyGate.isExcludedApp(appBundleId, userExcluded: excludedApps) else { return nil }
+
+      // Priority 1: Explicit user-approved / manual Smart Rules ALWAYS win (when Smart Glide is on)
+      if mode == .smartGlide,
+        let ruleMatch = ruleEngine.match(
+          wordOutput: wordOutput,
+          rawKeys: rawKeys,
+          appBundleId: appBundleId,
+          previousWord: previousWord
+        )
+      {
         return ruleMatch
       }
+
+      // Priority 2: Deterministic 3,000 common English words in Telex (works standalone when enabled)
+      if let englishMatch = matchEnglishTelexLocked(
+        wordOutput: wordOutput,
+        rawKeys: rawKeys,
+        appBundleId: appBundleId
+      ) {
+        return englishMatch
+      }
+
+      guard mode == .smartGlide else { return nil }
+
+      // Priority 2 & 3: 2-word Probabilistic Context Graph (includes Personal Undo Suppression)
+      if contextGraphMode != .off, let decoder = graphDecoder {
+        let obs = WordObservation(
+          wordOutput: wordOutput,
+          rawKeys: rawKeys,
+          interKeyDeltasMs: interKeyDeltasMs,
+          typingMethod: typingMethod,
+          engineConfig: engineConfig,
+          isQwertyLayout: isQwertyLayout
+        )
+        let decision = decoder.decode(
+          observation: obs,
+          context: graphContext,
+          mode: contextGraphMode,
+          feedback: personalFeedback
+        )
+        if let replacement = decision.replacementText, let channel = decision.channel {
+          let pct = Int((decision.confidence * 100).rounded())
+          appendTraceLocked(
+            "FIX \(wordOutput) -> \(replacement) (\(pct)%, \(channel.rawValue), real=\(decision.isRealWordFix))"
+          )
+          return SmartRuleMatch(
+            ruleId: nil,
+            replacementText: replacement,
+            source: .contextGraph(
+              trigger: wordOutput,
+              replacement: replacement,
+              confidence: decision.confidence,
+              channel: channel,
+              isRealWordFix: decision.isRealWordFix
+            )
+          )
+        }
+        // Fallback rescue for explicit Telex early-tone rollover (`lfa`, `thfi`, `ngfay`) if user enabled toggle
+        if autoFixTelexToneOrder, typingMethod == .telex,
+          let rescued = TypoClassifier.resolveTelexEarlyTone(wordOutput, config: engineConfig)
+        {
+          let pairKey = PersonalGraphFeedback.pairKey(trigger: wordOutput, replacement: rescued)
+          if !personalFeedback.suppressedPairs.contains(pairKey)
+            && !personalFeedback.suppressedTriggers.contains(
+              CompactTrigramLM.canonicalize(wordOutput))
+          {
+            return SmartRuleMatch(ruleId: nil, replacementText: rescued, source: .telexHeuristic)
+          }
+        }
+        return nil
+      }
+
+      // Legacy fallback when Context Graph is off or model unavailable
       if autoFixTelexToneOrder, typingMethod == .telex,
         let rescued = TypoClassifier.resolveTelexEarlyTone(wordOutput, config: engineConfig)
       {
-        return SmartRuleMatch(ruleId: nil, replacementText: rescued)
+        return SmartRuleMatch(ruleId: nil, replacementText: rescued, source: .telexHeuristic)
       }
       return nil
     }
@@ -157,30 +380,50 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
   }
 
   func noteWordCommitted(raw: String, output: String, boundary: Character, appBundleId: String) {
-    let classified: ClassifiedCorrection? = lock.withLock {
-      guard mode != .off else { return nil }
-      guard
-        let event = detector.noteWordCommitted(
-          raw: raw,
-          output: output,
-          boundary: boundary,
-          appBundleId: appBundleId
-        )
-      else { return nil }
-      return TypoClassifier.classify(
-        event,
-        excludedApps: excludedApps,
-        engineConfig: engineConfig,
-        typingMethod: typingMethod
+    let (classified, cleanOovToken): (ClassifiedCorrection?, String?) = lock.withLock {
+      guard mode != .off else { return (nil, nil) }
+      let event = detector.noteWordCommitted(
+        raw: raw,
+        output: output,
+        boundary: boundary,
+        appBundleId: appBundleId
       )
+      if let event {
+        let cls = TypoClassifier.classify(
+          event,
+          excludedApps: excludedApps,
+          engineConfig: engineConfig,
+          typingMethod: typingMethod
+        )
+        return (cls, nil)
+      }
+
+      // Personal vocabulary delta (Zero-Diary: single OOV token only, never sentences)
+      var oovCandidate: String?
+      if let decoder = graphDecoder,
+        !PrivacyGate.isExcludedApp(appBundleId, userExcluded: excludedApps),
+        output.count >= 3,
+        output == output.lowercased(),
+        PrivacyGate.isSafeWordToken(output),
+        decoder.lm.tokenId(for: output) == nil
+      {
+        oovCandidate = CompactTrigramLM.canonicalize(output)
+      }
+      return (nil, oovCandidate)
     }
 
-    guard let classified else { return }
-    let store = self.store
-    let notify = lock.withLock { onStoreMutated }
-    Task.detached(priority: .utility) {
-      await store.record(classified)
-      notify?()
+    if let classified {
+      let store = self.store
+      let notify = lock.withLock { onStoreMutated }
+      Task.detached(priority: .utility) {
+        await store.record(classified)
+        notify?()
+      }
+    } else if let cleanOovToken {
+      let store = self.store
+      Task.detached(priority: .background) {
+        await store.recordCleanPersonalToken(cleanOovToken)
+      }
     }
   }
 
@@ -197,11 +440,25 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
   }
 
   func noteAutoApplied(ruleId: UUID) {
+    noteAutoApplied(source: .rule(ruleId))
+  }
+
+  func noteAutoApplied(source: SmartAutoFixSource) {
     let store = self.store
     let notify = lock.withLock { onStoreMutated }
-    Task.detached(priority: .utility) {
-      await store.incrementApplied(ruleId: ruleId)
-      notify?()
+    switch source {
+    case .rule(let ruleId):
+      Task.detached(priority: .utility) {
+        await store.incrementApplied(ruleId: ruleId)
+        notify?()
+      }
+    case .contextGraph, .englishTelexDict:
+      Task.detached(priority: .utility) {
+        await store.recordGraphAutoApplied()
+        notify?()
+      }
+    case .telexHeuristic:
+      break
     }
   }
 
@@ -211,6 +468,83 @@ final class SmartTypingController: SmartTypingHook, @unchecked Sendable {
     Task.detached(priority: .utility) {
       await store.incrementUndo(ruleId: ruleId)
       notify?()
+    }
+  }
+
+  func noteAutoUndone(source: SmartAutoFixSource, originalWord: String, appBundleId: String) {
+    lock.withLock {
+      detector.noteAutoFixUndone(restoredOriginalWord: originalWord, appBundleId: appBundleId)
+    }
+    switch source {
+    case .rule(let ruleId):
+      noteAutoUndone(ruleId: ruleId)
+    case .contextGraph(let trigger, let replacement, _, let channel, let isRealWordFix):
+      let minUndos = isRealWordFix ? 1 : Self.minUndosToSuppress(for: channel)
+      let pairKey = PersonalGraphFeedback.pairKey(trigger: trigger, replacement: replacement)
+      let trigCanon = CompactTrigramLM.canonicalize(trigger)
+
+      // Update in-memory feedback immediately so the very next word respects the undo
+      lock.withLock {
+        let pairCount = (sessionUndoCountsByPair[pairKey] ?? 0) + 1
+        sessionUndoCountsByPair[pairKey] = pairCount
+        if pairCount >= minUndos {
+          personalFeedback.suppressedPairs.insert(pairKey)
+        }
+        let trigCount = (sessionUndoCountsByTrigger[trigCanon] ?? 0) + 1
+        sessionUndoCountsByTrigger[trigCanon] = trigCount
+        if trigCount >= 2 {
+          personalFeedback.suppressedTriggers.insert(trigCanon)
+        }
+        appendTraceLocked(
+          "UNDO \(trigger) -> \(replacement) (\(channel.rawValue), count=\(pairCount)/\(minUndos))")
+      }
+
+      let store = self.store
+      let notify = lock.withLock { onStoreMutated }
+      Task.detached(priority: .utility) {
+        await store.recordGraphUndo(
+          trigger: trigger,
+          replacement: replacement,
+          minUndosToSuppress: minUndos
+        )
+        notify?()
+      }
+    case .englishTelexDict(let trigger, let replacement):
+      let pairKey = PersonalGraphFeedback.pairKey(trigger: trigger, replacement: replacement)
+      lock.withLock {
+        let pairCount = (sessionUndoCountsByPair[pairKey] ?? 0) + 1
+        sessionUndoCountsByPair[pairKey] = pairCount
+        personalFeedback.suppressedPairs.insert(pairKey)
+        appendTraceLocked("UNDO EN3K \(trigger) -> \(replacement)")
+      }
+      let store = self.store
+      let notify = lock.withLock { onStoreMutated }
+      Task.detached(priority: .utility) {
+        await store.recordGraphUndo(
+          trigger: trigger,
+          replacement: replacement,
+          minUndosToSuppress: 1
+        )
+        notify?()
+      }
+    case .telexHeuristic:
+      break
+    }
+  }
+
+  private static func minUndosToSuppress(for channel: LatticeChannel) -> Int {
+    switch channel {
+    case .repeatCollapse, .markReorder, .transposition:
+      return 2
+    default:
+      return 1
+    }
+  }
+
+  private func appendTraceLocked(_ entry: String) {
+    recentGraphTraces.append(entry)
+    if recentGraphTraces.count > Self.maxTraceEntries {
+      recentGraphTraces.removeFirst(recentGraphTraces.count - Self.maxTraceEntries)
     }
   }
 }
@@ -259,6 +593,38 @@ final class SmartTypingService {
     }
   }
 
+  var autoFixEnglishTelex: Bool {
+    didSet {
+      guard autoFixEnglishTelex != oldValue else { return }
+      Defaults[.smartAutoFixEnglishTelex] = autoFixEnglishTelex
+      syncControllerSettings()
+    }
+  }
+
+  var isEnglishTelexLoaded: Bool {
+    controller.isEnglishTelexLoaded
+  }
+
+  var englishTelexWordCount: Int {
+    controller.englishTelexWordCount
+  }
+
+  var contextGraphMode: ContextGraphMode {
+    didSet {
+      guard contextGraphMode != oldValue else { return }
+      Defaults[.smartContextGraphMode] = contextGraphMode
+      syncControllerSettings()
+    }
+  }
+
+  var isContextGraphLoaded: Bool {
+    controller.isContextGraphLoaded
+  }
+
+  var graphModelSummary: String {
+    controller.graphModelSummary
+  }
+
   var selectedWindow: SmartTimeWindow = .month {
     didSet {
       guard selectedWindow != oldValue else { return }
@@ -273,8 +639,10 @@ final class SmartTypingService {
 
   @ObservationIgnored private var engineConfig = EngineConfig()
   @ObservationIgnored private var typingMethod: TypingMethods = .telex
+  @ObservationIgnored private var isQwertyLayout = true
   @ObservationIgnored private var started = false
   @ObservationIgnored private var pendingRefreshTask: Task<Void, Never>?
+  @ObservationIgnored private var inputSourceObserver: NSObjectProtocol?
 
   init(store: SmartLearningStore = SmartLearningStore()) {
     self.store = store
@@ -283,6 +651,8 @@ final class SmartTypingService {
     self.retentionDays = Defaults[.smartRetentionDays]
     self.excludedApps = Set(Defaults[.smartExcludedApps])
     self.autoFixTelexToneOrder = Defaults[.smartFixTelexToneOrder]
+    self.autoFixEnglishTelex = Defaults[.smartAutoFixEnglishTelex]
+    self.contextGraphMode = Defaults[.smartContextGraphMode]
     syncControllerSettings()
 
     self.controller.onStoreMutated = { [weak self] in
@@ -295,11 +665,40 @@ final class SmartTypingService {
   func start() {
     guard !started else { return }
     started = true
+    refreshKeyboardLayoutType()
+    inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+      forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.refreshKeyboardLayoutType()
+      }
+    }
     Task {
       if mode != .off {
         await store.pruneExpired(retentionDays: retentionDays)
       }
       await refresh()
+    }
+  }
+
+  private func refreshKeyboardLayoutType() {
+    var qwerty = true
+    if let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+      let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID)
+    {
+      let id = (Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String).lowercased()
+      let nonQwertyMarkers = [
+        "dvorak", "colemak", "azerty", "french", "german", "qwertz", "bepo", "workman",
+      ]
+      if nonQwertyMarkers.contains(where: { id.contains($0) }) {
+        qwerty = false
+      }
+    }
+    if isQwertyLayout != qwerty {
+      isQwertyLayout = qwerty
+      syncControllerSettings()
     }
   }
 
@@ -318,11 +717,13 @@ final class SmartTypingService {
     let loadedRules = await store.fetchRules()
     let loadedSuggestions = await store.suggestions(windowDays: windowDays, minCount: 2)
     let loadedStats = await store.summaryStats(windowDays: windowDays, minCount: 2)
+    let loadedFeedback = await store.fetchPersonalGraphFeedback()
 
     rules = loadedRules
     suggestions = loadedSuggestions
     stats = loadedStats
     controller.replaceRules(loadedRules)
+    controller.replacePersonalFeedback(loadedFeedback)
   }
 
   func approveSuggestion(
@@ -454,6 +855,11 @@ final class SmartTypingService {
     rawBuckets = await store.fetchRecentBuckets(limit: 200)
   }
 
+  func clearGraphSuppressions() async {
+    await store.clearGraphSuppressions()
+    await refresh()
+  }
+
   func wipeObservations() async {
     await store.wipeObservations()
     rawBuckets = []
@@ -480,7 +886,10 @@ final class SmartTypingService {
       excludedApps: excludedApps,
       engineConfig: engineConfig,
       autoFixTelexToneOrder: autoFixTelexToneOrder,
-      typingMethod: typingMethod
+      typingMethod: typingMethod,
+      contextGraphMode: contextGraphMode,
+      isQwertyLayout: isQwertyLayout,
+      autoFixEnglishTelex: autoFixEnglishTelex
     )
   }
 

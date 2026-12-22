@@ -40,6 +40,9 @@ extension Defaults.Keys {
   static let smartRetentionDays = Key<Int>("smart-retention-days", default: 365)
   static let smartExcludedApps = Key<[String]>("smart-excluded-apps", default: [])
   static let smartFixTelexToneOrder = Key<Bool>("smart-fix-telex-tone-order", default: true)
+  static let smartAutoFixEnglishTelex = Key<Bool>("smart-auto-fix-english-telex", default: false)
+  static let smartContextGraphMode = Key<ContextGraphMode>(
+    "smart-context-graph-mode", default: .balanced)
   /// Remembered Vietnamese on/off state per app (bundle identifier).
   static let appModes = Key<[String: Bool]>("app-modes", default: [:])
   /// Apps pinned to Vietnamese or English instead of remembering the last choice.

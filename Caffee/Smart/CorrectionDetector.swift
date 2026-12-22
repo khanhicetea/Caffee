@@ -9,6 +9,7 @@ import Foundation
 /// and a 3-second previous-word context window. Nothing here ever touches disk.
 final class CorrectionDetector {
   static let contextWindowSeconds: TimeInterval = 3.0
+  static let graphContextWindowSeconds: TimeInterval = 8.0
   static let postSpaceEditWindowSeconds: TimeInterval = 5.0
   static let abandonedRewriteWindowSeconds: TimeInterval = 3.0
 
@@ -65,6 +66,56 @@ final class CorrectionDetector {
       clock().timeIntervalSince(prev.timestamp) <= Self.contextWindowSeconds
     else { return nil }
     return prev.output
+  }
+
+  /// 2-word RAM-only left context `(w_{t-2}, w_{t-1})` for `ContextGraphDecoder`.
+  func currentGraphContext(for appBundleId: String) -> GraphContext {
+    let now = clock()
+    if nextWordIsSentenceStart {
+      return GraphContext(prev2: nil, prev1: nil, atSentenceStart: true, appBundleId: appBundleId)
+    }
+    guard let prev1 = previousBeforeCurrent,
+      prev1.appBundleId == appBundleId,
+      !prev1.endedSentence,
+      now.timeIntervalSince(prev1.timestamp) <= Self.graphContextWindowSeconds
+    else {
+      return GraphContext(prev2: nil, prev1: nil, atSentenceStart: false, appBundleId: appBundleId)
+    }
+
+    var prev2Output: String?
+    if let prev2 = wordBeforeLastCommitted,
+      prev2.appBundleId == appBundleId,
+      !prev2.endedSentence,
+      prev1.timestamp.timeIntervalSince(prev2.timestamp) <= Self.graphContextWindowSeconds
+    {
+      prev2Output = prev2.output
+    }
+    return GraphContext(
+      prev2: prev2Output,
+      prev1: prev1.output,
+      atSentenceStart: false,
+      appBundleId: appBundleId
+    )
+  }
+
+  /// Reverts the most recently committed word in RAM context when the user triggers 1-Tap Undo
+  /// so subsequent words see the restored original word and no phantom typo event is emitted.
+  func noteAutoFixUndone(restoredOriginalWord: String, appBundleId: String) {
+    if let prev = previousBeforeCurrent, prev.appBundleId == appBundleId {
+      let reverted = CommittedWord(
+        raw: prev.raw,
+        output: restoredOriginalWord,
+        timestamp: prev.timestamp,
+        appBundleId: prev.appBundleId,
+        endedSentence: prev.endedSentence
+      )
+      previousBeforeCurrent = reverted
+      lastCommitted = reverted
+    }
+    peakBeforeBackspace = nil
+    abandonedWord = nil
+    postSpaceTarget = nil
+    pendingToggleToRaw = nil
   }
 
   func noteToggleToRaw(beforeRaw: String, beforeOutput: String, afterOutput: String) {

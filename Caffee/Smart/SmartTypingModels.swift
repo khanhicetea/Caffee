@@ -174,6 +174,31 @@ struct SmartSummaryStats: Equatable, Sendable {
   let totalAutoApplied: Int
   let totalUndos: Int
   let databaseSizeBytes: Int64
+  let graphAutoAppliedCount: Int
+  let graphUndoCount: Int
+  let graphSuppressedCount: Int
+
+  init(
+    totalObserved: Int,
+    pendingSuggestions: Int,
+    activeRulesCount: Int,
+    totalAutoApplied: Int,
+    totalUndos: Int,
+    databaseSizeBytes: Int64,
+    graphAutoAppliedCount: Int = 0,
+    graphUndoCount: Int = 0,
+    graphSuppressedCount: Int = 0
+  ) {
+    self.totalObserved = totalObserved
+    self.pendingSuggestions = pendingSuggestions
+    self.activeRulesCount = activeRulesCount
+    self.totalAutoApplied = totalAutoApplied
+    self.totalUndos = totalUndos
+    self.databaseSizeBytes = databaseSizeBytes
+    self.graphAutoAppliedCount = graphAutoAppliedCount
+    self.graphUndoCount = graphUndoCount
+    self.graphSuppressedCount = graphSuppressedCount
+  }
 
   static let empty = SmartSummaryStats(
     totalObserved: 0,
@@ -185,8 +210,35 @@ struct SmartSummaryStats: Equatable, Sendable {
   )
 }
 
-/// Result returned by `SmartRuleEngine` when a rule matches on Space/punctuation.
+/// Which subsystem produced a Space/punctuation auto-fix.
+enum SmartAutoFixSource: Equatable, Sendable {
+  case rule(UUID)
+  case telexHeuristic
+  case englishTelexDict(trigger: String, replacement: String)
+  case contextGraph(
+    trigger: String,
+    replacement: String,
+    confidence: Float,
+    channel: LatticeChannel,
+    isRealWordFix: Bool
+  )
+}
+
+/// Result returned when an explicit rule or the 2-word context graph triggers on Space/punctuation.
 struct SmartRuleMatch: Equatable, Sendable {
   let ruleId: UUID?
   let replacementText: String
+  let source: SmartAutoFixSource
+
+  init(ruleId: UUID?, replacementText: String, source: SmartAutoFixSource? = nil) {
+    self.ruleId = ruleId
+    self.replacementText = replacementText
+    if let source {
+      self.source = source
+    } else if let ruleId {
+      self.source = .rule(ruleId)
+    } else {
+      self.source = .telexHeuristic
+    }
+  }
 }
